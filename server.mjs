@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import * as M from './core/memory.mjs'
 
 const __dir = path.dirname(fileURLToPath(import.meta.url))
-const PORT = Number(process.env.PORT || 7788)
+// 端口以插件用的 SCENE_MEMORY_PORT 为准，兼容 PORT；两者都没给才用 7788
+const PORT = Number(process.env.SCENE_MEMORY_PORT || process.env.PORT || 7788)
 const HOST = '127.0.0.1'
 
 const json = (res, code, obj) => {
@@ -103,6 +104,14 @@ const server = http.createServer(async (req, res) => {
 })
 
 M.ensureRoot()
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE') {
+    console.error(`端口 ${PORT} 已被占用，面板没起来。换一个：set SCENE_MEMORY_PORT=7799`)
+  } else {
+    console.error('面板启动失败：' + e.message)
+  }
+  process.exit(1)
+})
 server.listen(PORT, HOST, () => {
   console.log(`场景记忆面板: http://${HOST}:${PORT}`)
   console.log(`数据目录: ${M.root()}`)

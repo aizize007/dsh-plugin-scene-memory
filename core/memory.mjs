@@ -20,8 +20,11 @@ export function root() {
 }
 
 const safeJoin = (...p) => {
-  const full = path.resolve(root(), ...p)
-  if (!full.startsWith(root())) throw new Error('越界路径: ' + full)
+  // 用 relative 判断，不能只用 startsWith：根叫 Memory 时，兄弟目录 Memory_备份 也会被前缀命中
+  const base = path.resolve(root())
+  const full = path.resolve(base, ...p)
+  const rel = path.relative(base, full)
+  if (rel && (rel.startsWith('..') || path.isAbsolute(rel))) throw new Error('越界路径: ' + full)
   return full
 }
 

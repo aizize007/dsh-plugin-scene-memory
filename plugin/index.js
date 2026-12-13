@@ -39,6 +39,8 @@ const obj = (properties, required = []) => ({ type: 'object', properties, ...(re
 // 同一个 ctx 只装配一次：热重载 / 重复 insert 时，防止系统提示被注入两遍
 const appliedCtxs = new WeakSet()
 const sectionedCtxs = new WeakSet()
+let autoTimer = null
+let panelSpawned = false
 
 // 探测端口是不是已经有人在监听（判断面板是否已在跑）
 function portInUse(port, host = '127.0.0.1', timeout = 500) {
@@ -200,17 +202,17 @@ function setup(ctx) {
     }
   } catch (e) { warn('自检失败：' + e.message) }
 
-  // 定时自动备份
+  // 定时自动备份（进程内单例：热重载多次 apply 也只留一个定时器，不累积）
   const autoMin = Number(process.env.SCENE_MEMORY_AUTO_MIN ?? 30)
-  if (autoMin > 0) {
-    const timer = setInterval(() => {
+  if (autoMin > 0 && !autoTimer) {
+    autoTimer = setInterval(() => {
       try {
         const r = M.autoTick('定时')
         if (r && r.changed) log('自动备份 → ' + r.snapshot)
       } catch (e) { warn('自动备份失败：' + e.message) }
     }, autoMin * 60 * 1000)
-    if (timer.unref) timer.unref()
-    try { ctx.effect?.(() => clearInterval(timer)) } catch { }
+    if (autoTimer.unref) autoTimer.unref()
+    try { ctx.effect?.(() => { if (autoTimer) { clearInterval(autoTimer); autoTimer = null } }) } catch { }
     log(`自动备份：每 ${autoMin} 分钟（SCENE_MEMORY_AUTO_MIN 可改）`)
   }
 
@@ -233,24 +235,37 @@ function setup(ctx) {
   }
 
   // 面板（可选，SCENE_MEMORY_UI=0 可关）
+  // 进程内只尝试一次：热重载连续 apply 时，端口探测有几百毫秒窗口，
+  // 不锁住会每次 apply 都 spawn 一个必然抢不到端口的僵尸进程。
   if (process.env.SCENE_MEMORY_UI !== '0') {
-    const port = Number(process.env.SCENE_MEMORY_PORT ?? 7788)
-    portInUse(port).then((busy) => {
-      if (busy) {
-        log(`面板已在运行：http://127.0.0.1:${port}（端口被占用，本次不重复启动）`)
-        return
-      }
-      try {
-        const p = spawn(process.execPath, [path.join(__dir, '..', 'server.mjs')], {
-          detached: true, stdio: 'ignore', env: process.env, cwd: path.join(__dir, '..'),
-        })
-        p.on('error', (e) => warn('面板进程起不来：' + e.message))
-        p.unref()
-        log(`面板已起：http://127.0.0.1:${port}`)
-      } catch (e) {
-        warn('面板没起来，可手动 node server.mjs：' + e.message)
-      }
-    }).catch((e) => warn('面板启动检查失败：' + e.message))
+    if (panelSpawned) {
+      log('面板已在本进程检查过，跳过')
+    } else {
+      panelSpawned = true
+      const port = Number(process.env.SCENE_MEMORY_PORT ?? 7788)
+      portInUse(port).then((busy) => {
+        if (busy) {
+          log(`面板已在运行：http://127.0.0.1:${port}（端口被占用，本次不重复启动）`)
+          return
+        }
+        try {
+          const p = spawn(process.execPath, [path.join(__dir, '..', 'server.mjs')], {
+            detached: true, stdio: 'ignore', env: process.env, cwd: path.join(__dir, '..'),
+          })
+          p.on('error', (e) => warn('面板进程起不来：' + e.message))
+          p.unref()
+          // spawn 成功不等于服务起来了：1.2 秒后回探一次，别谎报
+          setTimeout(() => {
+            portInUse(port, '127.0.0.1', 800).then((up) => {
+              if (up) log(`面板已起：http://127.0.0.1:${port}`)
+              else warn(`面板进程拉起来了但 ${port} 没监听，可能被占用或启动失败，手动试：node server.mjs`)
+            })
+          }, 1200)
+        } catch (e) {
+          warn('面板没起来，可手动 node server.mjs：' + e.message)
+        }
+      }).catch((e) => warn('面板启动检查失败：' + e.message))
+    }
   }
 
   log('装配完成，10 个 memory_* 工具已就绪')
