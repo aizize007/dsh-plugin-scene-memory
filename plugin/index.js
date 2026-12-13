@@ -6,6 +6,7 @@
 // core/ 一行不用改，全部规则仍在 core/memory.mjs 里。
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as M from '../core/memory.mjs'
@@ -34,6 +35,23 @@ if (process.env.SCENE_MEMORY_DEBUG === '1') {
 
 const S = { str: { type: 'string' }, num: { type: 'number' }, bool: { type: 'boolean' } }
 const obj = (properties, required = []) => ({ type: 'object', properties, ...(required.length ? { required } : {}) })
+
+// 同一个 ctx 只装配一次：热重载 / 重复 insert 时，防止系统提示被注入两遍
+const appliedCtxs = new WeakSet()
+const sectionedCtxs = new WeakSet()
+
+// 探测端口是不是已经有人在监听（判断面板是否已在跑）
+function portInUse(port, host = '127.0.0.1', timeout = 500) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ port, host })
+    let settled = false
+    const done = (v) => { if (settled) return; settled = true; try { sock.destroy() } catch { } resolve(v) }
+    sock.setTimeout(timeout)
+    sock.once('connect', () => done(true))
+    sock.once('timeout', () => done(false))
+    sock.once('error', () => done(false))
+  })
+}
 const textOut = {
   schema: { type: 'string' },
   render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
@@ -196,36 +214,53 @@ function setup(ctx) {
     log(`自动备份：每 ${autoMin} 分钟（SCENE_MEMORY_AUTO_MIN 可改）`)
   }
 
-  // 每轮注入：走官方 systemPrompt.section
+  // 每轮注入：走官方 systemPrompt.section（同一 ctx 只挂一次，避免重复注入把预算翻倍）
   try {
     if (typeof ctx.systemPrompt?.section !== 'function') throw new Error('没有 systemPrompt.section')
-    ctx.systemPrompt.section({
-      name: 'scene-memory:handoff',
-      order: 140,
-      text: ({ agent } = {}) => safeInject(sceneOf(agent)),
-    })
-    log('系统提示注入已挂上（systemPrompt.section）')
+    if (sectionedCtxs.has(ctx)) {
+      log('系统提示注入已存在，跳过重复挂载')
+    } else {
+      ctx.systemPrompt.section({
+        name: 'scene-memory:handoff',
+        order: 140,
+        text: ({ agent } = {}) => safeInject(sceneOf(agent)),
+      })
+      sectionedCtxs.add(ctx)
+      log('系统提示注入已挂上（systemPrompt.section）')
+    }
   } catch (e) {
     warn('注入没挂上：' + e.message)
   }
 
   // 面板（可选，SCENE_MEMORY_UI=0 可关）
   if (process.env.SCENE_MEMORY_UI !== '0') {
-    try {
-      const p = spawn(process.execPath, [path.join(__dir, '..', 'server.mjs')], {
-        detached: true, stdio: 'ignore', env: process.env, cwd: path.join(__dir, '..'),
-      })
-      p.on('error', (e) => warn('面板进程起不来：' + e.message))
-      p.unref()
-      log('面板已起：http://127.0.0.1:7788')
-    } catch (e) {
-      warn('面板没起来，可手动 node server.mjs：' + e.message)
-    }
+    const port = Number(process.env.SCENE_MEMORY_PORT ?? 7788)
+    portInUse(port).then((busy) => {
+      if (busy) {
+        log(`面板已在运行：http://127.0.0.1:${port}（端口被占用，本次不重复启动）`)
+        return
+      }
+      try {
+        const p = spawn(process.execPath, [path.join(__dir, '..', 'server.mjs')], {
+          detached: true, stdio: 'ignore', env: process.env, cwd: path.join(__dir, '..'),
+        })
+        p.on('error', (e) => warn('面板进程起不来：' + e.message))
+        p.unref()
+        log(`面板已起：http://127.0.0.1:${port}`)
+      } catch (e) {
+        warn('面板没起来，可手动 node server.mjs：' + e.message)
+      }
+    }).catch((e) => warn('面板启动检查失败：' + e.message))
   }
 
   log('装配完成，10 个 memory_* 工具已就绪')
 }
 
 export function apply(ctx, config) {
+  if (appliedCtxs.has(ctx)) {
+    log('这个 ctx 已装配过，跳过（防重复加载）')
+    return
+  }
+  appliedCtxs.add(ctx)
   try { setup(ctx) } catch (e) { warn('装配失败：' + e.message); console.error(e) }
 }

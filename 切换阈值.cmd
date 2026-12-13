@@ -3,29 +3,29 @@ chcp 65001 >nul
 title 场景记忆 · 切换阈值
 cd /d "%~dp0"
 
-echo 交接文件每轮只注入 injectBudget() 个字符，超出部分模型看不到。
-echo   4 KB  → 每轮全文进模型（100%%）
-echo   6 KB  → 约 73%% 进模型
-echo   20 KB → 约 45%% 进模型
+echo 交接文件每轮会整体注入到模型，能不能写进模型取决于注入预算（约 3200 token）。
+echo   6 KB  ≈ 2048 汉字  → 正好塞得下，全文进模型
+echo   再大就会截断，后面写的东西模型看不到（等于白写）
 echo.
-echo 私有记忆是按需读取、不进每轮注入，所以它放大没有这个损失。
+echo 私有记忆是按需读取、不占每轮预算，所以它可以放大。
 echo.
 
-choice /c 123 /n /m "选一套：1=严格 4/16/32   2=推荐 6/24/40（当前默认）   3=宽 20/24/40  "
-if errorlevel 3 goto wide20
-if errorlevel 2 goto wide6
-goto safe4
+choice /c 12 /n /m "选一个：1=恢复推荐值 6/24/40   2=自己填  "
+if errorlevel 2 goto custom
+goto default
 
-:safe4
-set H=4& set P=16& set PH=32
-goto apply
-
-:wide6
+:default
 set H=6& set P=24& set PH=40
 goto apply
 
-:wide20
-set H=20& set P=24& set PH=40
+:custom
+echo.
+set /p H=交接上限是多少 KB（推荐 6）：
+set /p P=私有记忆建议值 KB（推荐 24）：
+set /p PH=私有记忆硬闸 KB（推荐 40）：
+if "%H%"=="" set H=6
+if "%P%"=="" set P=24
+if "%PH%"=="" set PH=40
 goto apply
 
 :apply

@@ -1,4 +1,4 @@
-# 把场景记忆发布到 npm  —— 发一次，以后在 DSH 里填包名就能一键装
+﻿# 把场景记忆发布到 npm  —— 发一次，以后在 DSH 里填包名就能一键装
 # 用法：双击「发布到npm.cmd」
 #
 # 做的事：
@@ -37,7 +37,7 @@ Say ("✓ 安装包：" + $pkg.Name + "（" + [math]::Round($pkg.Length / 1KB, 0
 # ── 登录状态 ──
 Say ""
 Say "检查 npm 登录状态…" Gray
-$who = (& npm whoami 2>&1 | Out-String).Trim()
+$who = (& npm whoami --registry https://registry.npmjs.org 2>&1 | Out-String).Trim()
 if ($who -match 'need auth|ENEEDAUTH|not logged') {
   Say "还没登录 npm。下面会弹出登录流程：" Yellow
   Say "  · 用户名 / 密码 / 邮箱（有 2FA 会让你输入一次性验证码）" Yellow
@@ -45,14 +45,14 @@ if ($who -match 'need auth|ENEEDAUTH|not logged') {
   Say ""
   & npm login
   if ($LASTEXITCODE -ne 0) { Say "✗ 登录没成功，重跑一次本脚本。" Red; exit 1 }
-  $who = (& npm whoami 2>&1 | Out-String).Trim()
+  $who = (& npm whoami --registry https://registry.npmjs.org 2>&1 | Out-String).Trim()
 }
 Say ("✓ 已登录：" + $who) Green
 
 # ── 发布 ──
 Say ""
 Say "开始发布（第一次会慢，别关窗口）…" Cyan
-& npm publish $pkg.FullName --access public
+& npm publish $pkg.FullName --access public --registry https://registry.npmjs.org
 if ($LASTEXITCODE -ne 0) {
   Say ""
   Say "✗ 发布失败。常见原因：" Red

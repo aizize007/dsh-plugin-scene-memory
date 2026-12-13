@@ -1,4 +1,4 @@
-# 发布.ps1 —— 场景记忆 v1.7.0 一键发布
+﻿# 发布.ps1 —— 场景记忆 v1.7.0 一键发布
 # 用法（在 PowerShell 里跑，二选一或都跑）：
 #   .\发布.ps1 -NpmToken "npm_xxxxxxxx"                          # 发布到 npm（DSH 里可按包名安装）
 #   .\发布.ps1 -GiteeUser "aizeze" -GiteeToken "xxxxxxxx"        # 推到 Gitee 公开源码
@@ -25,11 +25,11 @@ if ($NpmToken) {
   "//registry.npmjs.org/:_authToken=$NpmToken" | Set-Content $npmrc -Encoding ascii
   $env:npm_config_userconfig = $npmrc
 
-  $who = npm whoami 2>&1
+  $who = npm whoami --registry https://registry.npmjs.org 2>&1
   if ($LASTEXITCODE -ne 0) { throw "token 无效：$who" }
   Write-Host "  登录身份：$who"
 
-  npm publish --access public 2>&1 | Select-Object -Last 12
+  npm publish --access public --registry https://registry.npmjs.org 2>&1 | Select-Object -Last 12
   if ($LASTEXITCODE -ne 0) { throw "npm publish 失败" }
 
   Remove-Item $npmrc -Force -ErrorAction SilentlyContinue

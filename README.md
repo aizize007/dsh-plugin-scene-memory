@@ -42,7 +42,7 @@ DSH 里 **插件 → 添加插件**，输入框填下面任一形式：
 
 ```
 dsh-plugin-scene-memory                                  # 从 npm 装
-https://github.com/aizeze/dsh-plugin-scene-memory        # 从 GitHub 装
+https://gitee.com/aizeze/dsh-plugin-scene-memory        # 从 Gitee 装（源码）
 C:\Users\你\.dsh\plugins\scene-memory                     # 从本地目录装
 ```
 
