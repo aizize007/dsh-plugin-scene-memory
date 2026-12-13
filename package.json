@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-scene-memory",
-  "version": "1.7.4",
+  "version": "1.7.5",
   "description": "DSH 场景记忆插件：把 AI 的记忆放在单独文件夹里，6KB 交接硬闸 / 24KB 建议线 / 40KB 私有硬闸，带会话摘要、换会话交接、写盘审计、定时备份和一个星云风浏览器面板",
   "type": "module",
   "license": "MIT",

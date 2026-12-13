@@ -3,7 +3,24 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-const kbEnv = (k, def) => Number(process.env[k] || def) * 1024
+// 阈值读环境变量：写错了（abc / 负数 / 0 / 天文数字）不能静默把闸门变成 NaN，
+// 否则 size > NaN 永远为 false，等于把硬闸整体拆掉。非法值一律回退默认并告警。
+const kbEnv = (k, def) => {
+  const raw = process.env[k]
+  if (raw === undefined || raw === '') return def * 1024
+  const t = String(raw).trim()
+  // 只认十进制：0x10 / 1e9 这类写法用户多半是笔误（0x10 其实是 16），不该悄悄生效
+  if (!/^\d+(\.\d+)?$/.test(t)) {
+    console.warn(`[scene-memory] 环境变量 ${k}="${raw}" 不是十进制数字，已回退默认 ${def} KB`)
+    return def * 1024
+  }
+  const n = Number(t)
+  if (!Number.isFinite(n) || n <= 0 || n > 65536) {
+    console.warn(`[scene-memory] 环境变量 ${k}="${raw}" 超出合理范围，已回退默认 ${def} KB`)
+    return def * 1024
+  }
+  return n * 1024
+}
 export const LIMITS = {
   handoff: kbEnv('SCENE_MEMORY_HANDOFF_KB', 6),        // 当前交接：硬闸（每轮注入，必须短）
   private: kbEnv('SCENE_MEMORY_PRIVATE_KB', 24),       // 私有记忆：建议线（中文 1 字 3 字节，按中文上浮）
@@ -112,17 +129,28 @@ export function read(rel) {
   return fs.readFileSync(p, 'utf8')
 }
 
+// 闸门判断用的"规范化键"：Windows 上文件名大小写不敏感，尾随的点和空格会被系统吃掉，
+// 所以「当前交接.MD」「当前交接.md.」写进去的其实是同一个文件。
+// 只按字符串 endsWith 判断，这几类写法就能把 6 KB 硬闸整个绕过。
+function gateKey(rel) {
+  return rel.split(/[\\/]+/)
+    .map(s => s.replace(/[. ]+$/, ''))
+    .join('/')
+    .toLowerCase()
+}
+
 // 写文件：按文件类型套闸门；超限直接抛错，把差额告诉调用方该删多少
 export function write(rel, content) {
   const p = safeJoin(rel)
-  const size = Buffer.byteLength(content, 'utf8')
-  if (rel.endsWith('当前交接.md') && size > LIMITS.handoff) {
+  const size = Buffer.byteLength(String(content ?? ''), 'utf8')
+  const key = gateKey(rel)
+  if (key.endsWith('当前交接.md') && size > LIMITS.handoff) {
     throw new Error(`当前交接超限：${size} B > ${LIMITS.handoff} B，请删掉 ${size - LIMITS.handoff} B`)
   }
-  if (rel.endsWith('场景私有记忆.md') && size > LIMITS.privateHard) {
+  if (key.endsWith('场景私有记忆.md') && size > LIMITS.privateHard) {
     throw new Error(`私有记忆超限：${size} B > ${LIMITS.privateHard} B，请删掉 ${size - LIMITS.privateHard} B`)
   }
-  if (rel.includes('项目记忆') && rel.endsWith('.md') && size > LIMITS.projectHard) {
+  if (key.includes('项目记忆') && key.endsWith('.md') && size > LIMITS.projectHard) {
     throw new Error(`项目记忆超限：${size} B > ${LIMITS.projectHard} B，请删掉 ${size - LIMITS.projectHard} B`)
   }
   fs.mkdirSync(path.dirname(p), { recursive: true })
@@ -150,6 +178,12 @@ function audit(entry) {
     fs.mkdirSync(path.dirname(p), { recursive: true })
     const now = new Date()
     fs.appendFileSync(p, JSON.stringify({ ts: now.toLocaleString('zh-CN'), iso: now.toISOString(), ...entry }) + '\n', 'utf8')
+    // 日志轮转：常驻久了会一直追加，超过 2 MB 只留最近 5000 行，别让审计把自己撑成负担
+    const st = fs.statSync(p)
+    if (st.size > 2 * 1024 * 1024) {
+      const lines = fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean)
+      fs.writeFileSync(p, lines.slice(-5000).join('\n') + '\n', 'utf8')
+    }
   } catch {}
 }
 
@@ -180,9 +214,16 @@ export function listProjects(scene) {
   })
 }
 
+// 项目 id 统一清洗：插件、CLI、面板都走这一个函数，
+// 否则 read/write 分支直接拼 id，`../../_共享/宪法` 就能写到别的目录去
+export function safeProjectId(id) {
+  const s = String(id ?? '').replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^\.+$/, '_')
+  if (!s || s === '.' || s === '..') throw new Error('项目 id 不能为空，也不能是 . 或 ..')
+  return s
+}
+
 export function createProject(scene, id, name = '') {
-  const safe = String(id).replace(/[\\/:*?"<>|\s]+/g, '_')
-  if (!safe) throw new Error('项目 id 不能为空')
+  const safe = safeProjectId(id)
   const rel = path.join(projectDir(scene), safe + '.md')
   if (!read(rel)) write(rel, TEMPLATES.project(safe, name))
   const r = readRouter()
@@ -287,17 +328,29 @@ export function listSummaries(scene) {
   } catch { return [] }
 }
 
+// 时间戳精确到毫秒：原来只到秒，一分钟内连存两条摘要，第二份会覆盖第一份
 function stamp(d = new Date()) {
-  const p = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+  const p = (n, w = 2) => String(n).padStart(w, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${p(d.getMilliseconds(), 3)}`
+}
+
+// 同名文件已存在就加 -2 -3：毫秒也可能撞（同一个 tick 里连续调用）
+function uniqueIn(dir, base, ext = '') {
+  let name = base + ext
+  let i = 2
+  while (fs.existsSync(path.join(dir, name))) name = `${base}-${i++}${ext}`
+  return name
 }
 
 // 会话总结：每说完一段就落一份，永不覆盖
 export function addSummary(scene, text, title = '') {
-  if (!text.trim()) throw new Error('摘要为空')
-  const name = `${stamp()}${title ? '-' + title.replace(/[\\/:*?"<>|\s]+/g, '_') : ''}.md`
+  if (!String(text ?? '').trim()) throw new Error('摘要为空')
+  const dir = safeJoin('场景', scene, '摘要')
+  fs.mkdirSync(dir, { recursive: true })
+  const base = `${stamp()}${title ? '-' + title.replace(/[\\/:*?"<>|\s]+/g, '_') : ''}`
+  const name = uniqueIn(dir, base, '.md')
   const rel = path.join('场景', scene, '摘要', name)
-  write(rel, text.trim() + '\n')
+  write(rel, String(text).trim() + '\n')
   return name
 }
 
@@ -433,22 +486,25 @@ import crypto from 'node:crypto'
 
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)
 
-function walk(dir, base = dir, out = []) {
+// 不跟随链接：根里摆一个 junction 指向外面时，copyFileSync 会顺着链接把外部文件读进来
+// （以前是直接 EPERM 整包失败，更糟）。这里跳过并记录，打包照常完成。
+function walk(dir, base = dir, out = [], skipped = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, e.name)
-    if (e.isDirectory()) walk(full, base, out)
+    if (e.isSymbolicLink()) { skipped.push(path.relative(base, full).split(path.sep).join('/')); continue }
+    if (e.isDirectory()) walk(full, base, out, skipped)
     else out.push(path.relative(base, full))
   }
-  return out
+  return { files: out, skipped }
 }
 
 // 导出：整包复制 + manifest（带每个文件的哈希，方便对方验完整性）
 export function pack(destDir) {
   ensureRoot()
   const src = root()
-  const folder = path.join(path.resolve(destDir), `Memory-${stamp()}`)
+  const folder = path.join(path.resolve(destDir), uniqueIn(path.resolve(destDir), `Memory-${stamp()}`))
   fs.mkdirSync(folder, { recursive: true })
-  const files = walk(src)
+  const { files, skipped } = walk(src)
   for (const rel of files) {
     const to = path.join(folder, rel)
     fs.mkdirSync(path.dirname(to), { recursive: true })
@@ -458,20 +514,25 @@ export function pack(destDir) {
     format: 'scene-memory/1',
     packedAt: new Date().toISOString(),
     scenes: listScenes().map(s => s.name),
+    skippedLinks: skipped,
     files: files.map(rel => {
       const b = fs.readFileSync(path.join(folder, rel))
       return { path: rel.split(path.sep).join('/'), size: b.length, sha256: sha(b) }
     }),
   }
   fs.writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8')
-  return { folder, files: manifest.files.length, scenes: manifest.scenes }
+  return { folder, files: manifest.files.length, scenes: manifest.scenes, skippedLinks: skipped }
 }
 
 // 导入前的验收：哈希对不上就说哪个文件，不静默吞
 export function verify(packDir) {
   const mf = path.join(packDir, 'manifest.json')
   if (!fs.existsSync(mf)) throw new Error('这个目录里没有 manifest.json，不是交接包')
-  const manifest = JSON.parse(fs.readFileSync(mf, 'utf8'))
+  let manifest
+  try { manifest = JSON.parse(fs.readFileSync(mf, 'utf8')) } catch (e) {
+    throw new Error('manifest.json 损坏，不是合法 JSON：' + e.message)
+  }
+  if (!manifest || !Array.isArray(manifest.files)) throw new Error('manifest.json 结构不对：缺少 files 数组')
   const bad = []
   for (const f of manifest.files) {
     const p = path.join(packDir, f.path)
@@ -542,7 +603,9 @@ export function mirror() {
 
 export function backupNow(label = '手动') {
   const r = mirror()
-  const snap = path.join(r.dst, '快照', `${stamp()}-${label}`)
+  const snapDir = path.join(r.dst, '快照')
+  fs.mkdirSync(snapDir, { recursive: true })
+  const snap = path.join(snapDir, uniqueIn(snapDir, `${stamp()}-${label}`))
   fs.mkdirSync(snap, { recursive: true })
   for (const rel of relFiles(r.dst)) {
     const to = path.join(snap, rel)
@@ -656,8 +719,17 @@ export function packSanitized(destDir, names = []) {
 export function health() {
   ensureRoot()
   const bk = backupRoot()
-  const hasBackup = fs.existsSync(bk)
-  const d = hasBackup ? diff() : { same: false, diff: [{ path: '-', why: '备份目录不存在' }], current: relFiles(root()).length, backup: 0 }
+  // 目录存在不等于有备份：ensureRoot 会顺手把目录建出来，
+  // 只看 existsSync 的话 backupExists 永远是 true，界面会误报「备份正常」
+  const hasBackupDir = fs.existsSync(bk)
+  const backupFileCount = hasBackupDir ? relFiles(bk).length : 0
+  const hasBackup = hasBackupDir && backupFileCount > 0
+  const d = hasBackup ? diff() : {
+    same: false,
+    diff: [{ path: '-', why: hasBackupDir ? '备份目录是空的' : '备份目录不存在' }],
+    current: relFiles(root()).length,
+    backup: 0,
+  }
   const missing = []
   for (const sc of listScenes()) {
     for (const f of ['当前交接.md', '场景私有记忆.md', '身份卡.md']) {

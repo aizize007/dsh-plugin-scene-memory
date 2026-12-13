@@ -142,7 +142,9 @@ function setup(ctx) {
     execute: ({ scene, to, what, receipt }) => {
       const rel = path.join('场景', scene, '派单.md')
       const cur = M.read(rel)
-      const line = `| T${Date.now().toString().slice(-4)} | ${to} | ${what} | ${receipt === false ? '否' : '是'} | 待接 |\n`
+      // 表格单元格里出现竖线会把整行撑坏，换行会额外插一行；统一转义成 \| 和空格
+      const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ').trim()
+      const line = `| T${Date.now().toString().slice(-4)} | ${cell(to)} | ${cell(what)} | ${receipt === false ? '否' : '是'} | 待接 |\n`
       M.write(rel, cur + line)
       return { ok: true, line: line.trim() }
     },
@@ -159,7 +161,10 @@ function setup(ctx) {
     execute: ({ scene, action, id, name, content }) => {
       if (action === 'list') return M.listProjects(scene)
       if (action === 'new') return M.createProject(scene, id, name)
-      const rel = `场景/${scene}/项目记忆/${id}.md`
+      // read/write 也必须走同一套 id 清洗：直接拼 id 的话
+      // `../../../_共享/宪法` 会写到项目目录外面（仍在根内，safeJoin 拦不住）
+      const safeId = M.safeProjectId(id)
+      const rel = `场景/${scene}/项目记忆/${safeId}.md`
       if (action === 'read') return M.read(rel)
       if (action === 'write') return M.write(rel, content || '')
       throw new Error('未知 action：' + action)

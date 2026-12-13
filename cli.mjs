@@ -24,12 +24,18 @@ switch (cmd) {
     process.stdout.write(M.read(`场景/${args[0]}/${args[1]}`))
     break
   case 'write': {
+    if (!args[0] || !args[1] || !args[2]) {
+      console.error('用法：node cli.mjs write <场景> <文件> <源文件>')
+      console.error('      例：node cli.mjs write 代码开发 当前交接.md ./handoff.md')
+      process.exit(2)
+    }
     const fs = await import('node:fs')
     const content = fs.readFileSync(args[2], 'utf8')
     out(M.write(`场景/${args[0]}/${args[1]}`, content))
     break
   }
   case 'summary': {
+    if (!args[0]) { console.error('用法：node cli.mjs summary <场景> [标题] [文件]（不给文件就读 stdin）'); process.exit(2) }
     const fs = await import('node:fs')
     const content = args[2] ? fs.readFileSync(args[2], 'utf8') : fs.readFileSync(0, 'utf8')
     out({ saved: M.addSummary(args[0], content, args[1] || '') })
@@ -81,7 +87,9 @@ switch (cmd) {
     break
   }
   case 'seal':
-    out(M.sealScene(args[0]))
+    // verify 有两种含义：验收交接包（verify <目录>）和校验盖章（seal <场景> --verify）
+    if (args[1] === '--verify') out(M.verifySeal(args[0]))
+    else out(M.sealScene(args[0]))
     break
   case 'audit':
     out(M.listAudit(Number(args[0] || 30)))
@@ -132,7 +140,7 @@ switch (cmd) {
   node cli.mjs limits                    看当前阈值（含项目记忆）
   node cli.mjs project list <场景>        列出项目记忆
   node cli.mjs project new <场景> <id> [名] 新建项目记忆
-  node cli.mjs seal <场景>               给交接盖章（改完必盖）
+  node cli.mjs seal <场景> [--verify]      给交接盖章；带 --verify 只校验不盖
   node cli.mjs audit [条数]              看最近写入记录
   node cli.mjs check                     体检
   node cli.mjs inject <场景>              打印每轮注入的文本
