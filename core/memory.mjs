@@ -19,12 +19,40 @@ export function root() {
   return path.resolve(process.env.SCENE_MEMORY_ROOT || fallback)
 }
 
+// 真实路径校验：路径字符串在根内还不够，根内可能有人摆了一个链接（junction/符号链接）指向外面
+function assertRealInside(base, full) {
+  let cur = full
+  const tail = []
+  // 从目标往上找到第一个已存在的祖先（目标文件可能还不存在）
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    tail.unshift(path.basename(cur))
+    cur = parent
+  }
+  let realBase, realCur
+  try {
+    realBase = fs.realpathSync.native ? fs.realpathSync.native(base) : fs.realpathSync(base)
+    realCur = fs.existsSync(cur) ? (fs.realpathSync.native ? fs.realpathSync.native(cur) : fs.realpathSync(cur)) : cur
+  } catch {
+    return // 解析不了就不额外阻拦，交给外层 IO 报错
+  }
+  const finalReal = path.resolve(realCur, ...tail)
+  const relReal = path.relative(realBase, finalReal)
+  if (relReal && (relReal.startsWith('..') || path.isAbsolute(relReal))) {
+    throw new Error('越界路径（链接指向根外）: ' + finalReal)
+  }
+}
+
 const safeJoin = (...p) => {
   // 用 relative 判断，不能只用 startsWith：根叫 Memory 时，兄弟目录 Memory_备份 也会被前缀命中
   const base = path.resolve(root())
   const full = path.resolve(base, ...p)
   const rel = path.relative(base, full)
   if (rel && (rel.startsWith('..') || path.isAbsolute(rel))) throw new Error('越界路径: ' + full)
+  // Windows 上 ':' 只能出现在盘符或 NTFS 数据流里，都是绕开常规读写的手段
+  if (process.platform === 'win32' && rel.includes(':')) throw new Error('不支持的路径字符（NTFS 数据流）: ' + rel)
+  assertRealInside(base, full)
   return full
 }
 
@@ -481,6 +509,8 @@ const relFiles = (base) => {
     try { ents = fs.readdirSync(d, { withFileTypes: true }) } catch { return }
     for (const e of ents) {
       const full = path.join(d, e.name)
+      // 不跟随链接：根内若有 junction/符号链接指到外面，备份不能把外部内容吸进来
+      if (e.isSymbolicLink()) continue
       if (e.isDirectory()) { if (e.name !== '快照' && e.name !== '_审计') walk2(full) }
       else out.push(path.relative(base, full))
     }
