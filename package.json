@@ -1,48 +1,11 @@
 {
   "name": "dsh-plugin-scene-memory",
-  "version": "1.7.6",
   "description": "DSH 场景记忆插件：把 AI 的记忆放在单独文件夹里，6KB 交接硬闸 / 24KB 建议线 / 40KB 私有硬闸，带会话摘要、换会话交接、写盘审计、定时备份和一个星云风浏览器面板",
-  "type": "module",
-  "license": "MIT",
-  "author": "艾则则·吾斯曼 (aizeze)",
-  "main": "plugin/index.js",
-  "bin": {
-    "scene-memory": "cli.mjs"
-  },
-  "scripts": {
-    "start": "node server.mjs",
-    "init": "node cli.mjs init",
-    "check": "node cli.mjs check"
-  },
-  "dsh": {
-    "plugin": true,
-    "displayName": "场景记忆",
-    "entry": "plugin/index.js",
-    "panel": "http://127.0.0.1:7788",
-    "inject": [
-      "tools",
-      "systemPrompt"
-    ],
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    }
-  },
-  "engines": {
-    "node": ">=18"
-  },
-  "keywords": [
-    "dsh",
-    "dsh-plugin",
-    "deepseek-harness",
-    "cordis",
-    "memory",
-    "agent",
-    "context",
-    "scene-memory"
-  ],
+  "version": "1.7.6",
+  "icon": "./icon.svg",
   "publishConfig": {
-    "registry": "https://registry.npmjs.org",
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
   },
   "repository": {
     "type": "git",
@@ -52,11 +15,27 @@
   "bugs": {
     "url": "https://gitee.com/aizeze/dsh-plugin-scene-memory/issues"
   },
+  "type": "module",
+  "main": "plugin/index.js",
+  "bin": {
+    "scene-memory": "cli.mjs"
+  },
+  "exports": {
+    ".": "./plugin/index.js",
+    "./cli.mjs": "./cli.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json",
+    "./*": "./*"
+  },
   "files": [
+    "icon.svg",
+    "locale/*.json",
+    "docs",
     "cordis.patch.yml",
-    "plugin/",
-    "core/",
-    "ui/",
+    "plugin",
+    "core",
+    "ui",
     "cli.mjs",
     "server.mjs",
     "README.md",
@@ -81,5 +60,30 @@
     "切换阈值.cmd",
     "发布到npm.ps1",
     "发布到npm.cmd"
-  ]
+  ],
+  "license": "MIT",
+  "author": "艾则则·吾斯曼 (aizeze)",
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "memory",
+    "agent",
+    "context",
+    "scene-memory"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "init": "node cli.mjs init",
+    "check": "node cli.mjs check"
+  }
 }

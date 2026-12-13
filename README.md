@@ -199,13 +199,18 @@ Memory/
 
 ## 兼容性
 
-- 在 **DSH 0.2.2-rc.5**（Electron 桌面版）+ Windows 11 上实测通过：10 个工具全部注册、系统提示注入生效、面板正常起。
+- 在 **DSH 0.3.x**（Electron 桌面版）+ Windows 11 上实测通过：bundle 层被正确加载、10 个工具全部注册、系统提示注入生效、面板正常起。
+- 包结构对齐官方 bundle：`dsh.bundle.patch` + 包根 `cordis.patch.yml` + `icon.svg` + `locale/*.json` + `docs/DETAIL.md`，`profile/package.json` 的 `dsh.profile.bundles` 里登记包名即可被识别。
 - 插件按 Cordis 规范写：`export const inject`、`ctx.tools.register({ ..., output: { schema, render }, execute })`、`ctx.systemPrompt.section(...)`。
 - 不要去掉 `inject`：Cordis 在插件声明依赖前访问 `ctx.tools` 会直接抛 `cannot get property "tools" without inject`，而 DSH 只会打一行 `1 entry did not activate` 的警告 —— 很容易误判成"装了但没效果"。
 
 ## 目录
 
 ```
+icon.svg            插件图标（36×36，插件列表里显示）
+locale/*.json       插件元信息：en / zh-CN 的标题、简介、详情页路径
+docs/DETAIL.md      插件详情页正文
+cordis.patch.yml    bundle 层：把自己 insert 进 profile
 plugin/index.js     Cordis 适配层（工具注册、注入、起面板）
 core/memory.mjs     全部读写规则和闸门，插件和面板共用，谁都不能绕过
 ui/index.html       面板：星云玻璃主题 + 3D 粒子神经元

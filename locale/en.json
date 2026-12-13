@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Scene Memory",
+    "description": "Move AI memory out of the chat context into plain files: a 6 KB handoff gate, 24 KB suggestion line and 40 KB private hard cap, plus per-turn summaries, handoff, write audit, scheduled backup and a nebula panel.",
+    "detail": "docs/DETAIL.md"
+  }
+}

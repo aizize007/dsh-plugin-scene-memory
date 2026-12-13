@@ -3,5 +3,5 @@
 # 这里的条目等价于用户手工在 cordis.patch.yml 里写的 - insert: 段落，但由包自己携带，可被插件管理器识别。
 - insert:
     - id: scene-memory
-      name: "dsh-plugin-scene-memory"
+      name: 'dsh-plugin-scene-memory'
       config: {}
