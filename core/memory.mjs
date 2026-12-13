@@ -1,0 +1,722 @@
+// core/memory.mjs —— 场景记忆内核（零依赖，纯文件）
+// 所有读写都收在这里：插件和网页 UI 共用同一套规则，谁都不能绕过闸门。
+import fs from 'node:fs'
+import path from 'node:path'
+
+const kbEnv = (k, def) => Number(process.env[k] || def) * 1024
+export const LIMITS = {
+  handoff: kbEnv('SCENE_MEMORY_HANDOFF_KB', 6),        // 当前交接：硬闸（每轮注入，必须短）
+  private: kbEnv('SCENE_MEMORY_PRIVATE_KB', 24),       // 私有记忆：建议线（中文 1 字 3 字节，按中文上浮）
+  privateHard: kbEnv('SCENE_MEMORY_PRIVATE_HARD_KB', 40), // 私有记忆：硬闸
+  project: kbEnv('SCENE_MEMORY_PROJECT_KB', 6),           // 项目记忆：建议 6 KB
+  projectHard: kbEnv('SCENE_MEMORY_PROJECT_HARD_KB', 8),  // 项目记忆：硬闸 8 KB
+}
+
+export function root() {
+  // 默认落在用户目录下的固定位置，插件、CLI、面板三者指向同一份记忆
+  const home = process.env.USERPROFILE || process.env.HOME
+  const fallback = home ? path.join(home, '.dsh-scene-memory', 'Memory') : path.join(process.cwd(), 'Memory')
+  return path.resolve(process.env.SCENE_MEMORY_ROOT || fallback)
+}
+
+const safeJoin = (...p) => {
+  const full = path.resolve(root(), ...p)
+  if (!full.startsWith(root())) throw new Error('越界路径: ' + full)
+  return full
+}
+
+export function ensureRoot() {
+  for (const d of ['场景', '_共享', '_归档']) fs.mkdirSync(safeJoin(d), { recursive: true })
+  try { fs.mkdirSync(backupRoot(), { recursive: true }) } catch {}
+  const constFile = safeJoin('_共享', '宪法.md')
+  if (!fs.existsSync(constFile)) fs.writeFileSync(constFile, TEMPLATES.constitution, 'utf8')
+  const board = safeJoin('_共享', '任务看板.md')
+  if (!fs.existsSync(board)) fs.writeFileSync(board, TEMPLATES.board, 'utf8')
+  return root()
+}
+
+export function listScenes() {
+  ensureRoot()
+  const dir = safeJoin('场景')
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter(e => e.isDirectory())
+    .map(e => {
+      const f = (n) => {
+        try { return fs.statSync(path.join(dir, e.name, n)).size } catch { return 0 }
+      }
+      return {
+        name: e.name,
+        handoff: f('当前交接.md'),
+        private: f('场景私有记忆.md'),
+        summaries: countDir(path.join(dir, e.name, '摘要')),
+      }
+    })
+}
+
+function countDir(p) {
+  try { return fs.readdirSync(p).filter(x => x.endsWith('.md')).length } catch { return 0 }
+}
+
+export function createScene(name) {
+  if (!name || /[\\/:*?"<>|]/.test(name)) throw new Error('场景名不能为空且不能含 \\ / : * ? " < > |')
+  const dir = safeJoin('场景', name)
+  fs.mkdirSync(path.join(dir, '摘要'), { recursive: true })
+  fs.mkdirSync(path.join(dir, '归档'), { recursive: true })
+  const files = {
+    '身份卡.md': TEMPLATES.card(name),
+    '场景私有记忆.md': TEMPLATES.private(name),
+    '当前交接.md': TEMPLATES.handoff(name),
+    '派单.md': TEMPLATES.dispatch(name),
+  }
+  for (const [n, c] of Object.entries(files)) {
+    const p = path.join(dir, n)
+    if (!fs.existsSync(p)) fs.writeFileSync(p, c, 'utf8')
+  }
+  return dir
+}
+
+export function read(rel) {
+  const p = safeJoin(rel)
+  if (!fs.existsSync(p)) return ''
+  return fs.readFileSync(p, 'utf8')
+}
+
+// 写文件：按文件类型套闸门；超限直接抛错，把差额告诉调用方该删多少
+export function write(rel, content) {
+  const p = safeJoin(rel)
+  const size = Buffer.byteLength(content, 'utf8')
+  if (rel.endsWith('当前交接.md') && size > LIMITS.handoff) {
+    throw new Error(`当前交接超限：${size} B > ${LIMITS.handoff} B，请删掉 ${size - LIMITS.handoff} B`)
+  }
+  if (rel.endsWith('场景私有记忆.md') && size > LIMITS.privateHard) {
+    throw new Error(`私有记忆超限：${size} B > ${LIMITS.privateHard} B，请删掉 ${size - LIMITS.privateHard} B`)
+  }
+  if (rel.includes('项目记忆') && rel.endsWith('.md') && size > LIMITS.projectHard) {
+    throw new Error(`项目记忆超限：${size} B > ${LIMITS.projectHard} B，请删掉 ${size - LIMITS.projectHard} B`)
+  }
+  fs.mkdirSync(path.dirname(p), { recursive: true })
+  fs.writeFileSync(p, content, 'utf8')
+  // 双轨：写完立刻镜像这一个文件（备份目录不存在就建）
+  try {
+    const b = backupRoot()
+    fs.mkdirSync(b, { recursive: true })
+    const to = path.join(b, rel)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(p, to)
+  } catch (e) {
+    console.warn('[scene-memory] 备份镜像失败：' + e.message)
+  }
+  audit({ file: rel.split(path.sep).join('/'), bytes: size })
+  return { size }
+}
+
+// ———————— 写盘审计：谁、什么时候、写了哪个文件、多大 ————————
+const AUDIT_REL = path.join('_审计', '写入日志.jsonl')
+
+function audit(entry) {
+  try {
+    const p = safeJoin(AUDIT_REL)
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    const now = new Date()
+    fs.appendFileSync(p, JSON.stringify({ ts: now.toLocaleString('zh-CN'), iso: now.toISOString(), ...entry }) + '\n', 'utf8')
+  } catch {}
+}
+
+export function listAudit(n = 30) {
+  const p = safeJoin(AUDIT_REL)
+  let lines = []
+  try { lines = fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean) } catch { return [] }
+  return lines.slice(-n).map(l => { try { return JSON.parse(l) } catch { return { raw: l } } }).reverse()
+}
+
+// ———————— 项目记忆：一个项目一份，按项目路由，不和场景记忆抢入口 ————————
+export function projectDir(scene) { return path.join('场景', scene, '项目记忆') }
+
+function readRouter() {
+  try { return JSON.parse(read(path.join('_共享', '项目.json')) || '{}') } catch { return {} }
+}
+
+export function listProjects(scene) {
+  const d = safeJoin(projectDir(scene))
+  let files = []
+  try { files = fs.readdirSync(d).filter(f => f.endsWith('.md')).sort() } catch { return [] }
+  const r = readRouter()
+  return files.map(f => {
+    const id = f.replace(/\.md$/, '')
+    let bytes = 0
+    try { bytes = fs.statSync(path.join(d, f)).size } catch {}
+    return { id, name: (r[id] && r[id].name) || id, status: (r[id] && r[id].status) || '', bytes, file: `场景/${scene}/项目记忆/${f}` }
+  })
+}
+
+export function createProject(scene, id, name = '') {
+  const safe = String(id).replace(/[\\/:*?"<>|\s]+/g, '_')
+  if (!safe) throw new Error('项目 id 不能为空')
+  const rel = path.join(projectDir(scene), safe + '.md')
+  if (!read(rel)) write(rel, TEMPLATES.project(safe, name))
+  const r = readRouter()
+  r[safe] = { name: name || safe, owner: scene, memory: rel.split(path.sep).join('/'), status: '进行中', updated: new Date().toISOString().slice(0, 10) }
+  write(path.join('_共享', '项目.json'), JSON.stringify(r, null, 2))
+  return { id: safe, file: rel.split(path.sep).join('/') }
+}
+
+// ———————— 交接盖章：盖过之后被改动就能查出来 ————————
+const SEAL_RE = /\n*<!--\s*盖章\s*([^|]*)\|\s*sha:([0-9a-f]{16})\s*-->\s*$/
+
+const bodyHash = (t) => crypto.createHash('sha256').update(t, 'utf8').digest('hex').slice(0, 16)
+
+export function sealScene(scene) {
+  const rel = path.join('场景', scene, '当前交接.md')
+  const raw = read(rel)
+  if (!raw.trim()) throw new Error('交接是空的，先写点东西再盖章')
+  const body = raw.replace(SEAL_RE, '').replace(/\s+$/, '')
+  const sha = bodyHash(body)
+  write(rel, body + `\n\n<!-- 盖章 ${new Date().toLocaleString('zh-CN')} | sha:${sha} -->\n`)
+  return { scene, sha, bytes: Buffer.byteLength(body + `\n\n<!-- 盖章 ${new Date().toLocaleString('zh-CN')} | sha:${sha} -->\n`, 'utf8') }
+}
+
+export function verifySeal(scene) {
+  const raw = read(path.join('场景', scene, '当前交接.md'))
+  const m = raw.match(SEAL_RE)
+  if (!m) return { sealed: false }
+  const body = raw.replace(SEAL_RE, '').replace(/\s+$/, '')
+  return { sealed: true, at: m[1].trim(), sha: m[2], match: bodyHash(body) === m[2] }
+}
+
+// ———————— 记忆神经元：把记忆画成一张网络（只读，不改任何文件） ————————
+export function graph() {
+  ensureRoot()
+  const nodes = [], edges = []
+  const sizeOf = (rel) => { try { return fs.statSync(safeJoin(rel)).size } catch { return 0 } }
+  const add = (n) => { nodes.push(n); return n.id }
+  const link = (a, b) => { if (a && b) edges.push([a, b]) }
+
+  add({ id: 'hub', label: 'DSH 记忆', type: 'hub', size: 0, path: '' })
+
+  for (const f of ['宪法.md', '任务看板.md', '项目.json']) {
+    const rel = path.join('_共享', f)
+    const id = rel.split(path.sep).join('/')
+    add({ id, label: f, type: 'shared', size: sizeOf(rel), path: id, open: '' })
+    link('hub', id)
+  }
+
+  const kinds = [
+    ['身份卡.md', 'card', '身份卡'],
+    ['场景私有记忆.md', 'private', '私有记忆'],
+    ['当前交接.md', 'handoff', '当前交接'],
+    ['派单.md', 'dispatch', '派单'],
+  ]
+
+  for (const sc of listScenes()) {
+    const sid = 'scene:' + sc.name
+    add({ id: sid, label: sc.name, type: 'scene', size: sc.private, path: `场景/${sc.name}/场景私有记忆.md`, open: '场景私有记忆.md', over: sc.private > LIMITS.privateHard || sc.handoff > LIMITS.handoff })
+    link('hub', sid)
+
+    for (const [file, type, label] of kinds) {
+      const rel = `场景/${sc.name}/${file}`
+      const bytes = sizeOf(rel)
+      if (!bytes && file !== '场景私有记忆.md') continue
+      add({ id: rel, label, type, size: bytes, path: rel, open: file, scene: sc.name, over: (file === '当前交接.md' && bytes > LIMITS.handoff) })
+      link(sid, rel)
+    }
+
+    let sums = []
+    try { sums = fs.readdirSync(safeJoin('场景', sc.name, '摘要')).filter(f => f.endsWith('.md')).sort().reverse() } catch {}
+    for (const f of sums.slice(0, 8)) {
+      const rel = `场景/${sc.name}/摘要/${f}`
+      add({ id: rel, label: f.replace(/^\d{4}-\d{2}-\d{2}-\d{4}-/, '').replace(/\.md$/, ''), type: 'summary', size: sizeOf(rel), path: rel, open: `摘要/${f}`, scene: sc.name })
+      link(sid, rel)
+    }
+    if (sums.length > 8) add({ id: `more:${sc.name}`, label: `还有 ${sums.length - 8} 份摘要`, type: 'more', size: 0, path: '', scene: sc.name })
+
+    for (const p of listProjects(sc.name)) {
+      add({ id: p.file, label: p.name, type: 'project', size: p.bytes, path: p.file, open: `项目记忆/${p.id}.md`, scene: sc.name, over: p.bytes > LIMITS.projectHard })
+      link(sid, p.file)
+    }
+  }
+
+  const linked = new Set(edges.flat())
+  const stats = {
+    scenes: nodes.filter(n => n.type === 'scene').length,
+    priv: nodes.filter(n => ['private', 'card', 'handoff', 'dispatch'].includes(n.type)).length,
+    shared: nodes.filter(n => n.type === 'shared').length,
+    projects: nodes.filter(n => n.type === 'project').length,
+    summaries: nodes.filter(n => n.type === 'summary').length,
+    links: edges.length,
+    isolated: nodes.filter(n => !linked.has(n.id) && n.type !== 'hub').length,
+    over: nodes.filter(n => n.over).length,
+  }
+  return { nodes, edges, stats, root: root() }
+}
+
+export function listSummaries(scene) {
+  const dir = safeJoin('场景', scene, '摘要')
+  try {
+    return fs.readdirSync(dir).filter(f => f.endsWith('.md')).sort().reverse()
+  } catch { return [] }
+}
+
+function stamp(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
+// 会话总结：每说完一段就落一份，永不覆盖
+export function addSummary(scene, text, title = '') {
+  if (!text.trim()) throw new Error('摘要为空')
+  const name = `${stamp()}${title ? '-' + title.replace(/[\\/:*?"<>|\s]+/g, '_') : ''}.md`
+  const rel = path.join('场景', scene, '摘要', name)
+  write(rel, text.trim() + '\n')
+  return name
+}
+
+// 换会话：旧交接原样进归档，再开一份新的
+export function handoff(scene) {
+  const cur = read(path.join('场景', scene, '当前交接.md'))
+  const arch = path.join('场景', scene, '归档', `交接-${stamp()}.md`)
+  if (cur) write(arch, cur)
+  write(path.join('场景', scene, '当前交接.md'), TEMPLATES.handoff(scene))
+  try { sealScene(scene) } catch {}
+  let snap = null
+  try { snap = backupNow('交接').snapshot } catch {}
+  return { archived: arch, snapshot: snap }
+}
+
+// 体检：谁超线、谁缺文件
+export function check() {
+  ensureRoot()
+  const out = []
+  for (const s of listScenes()) {
+    if (s.handoff > LIMITS.handoff) out.push({ scene: s.name, level: 'err', msg: `当前交接 ${s.handoff} B 超硬闸 ${LIMITS.handoff / 1024} KB` })
+    if (s.private > LIMITS.privateHard) out.push({ scene: s.name, level: 'err', msg: `私有记忆 ${s.private} B 超硬闸 ${LIMITS.privateHard / 1024} KB` })
+    else if (s.private > LIMITS.private) out.push({ scene: s.name, level: 'warn', msg: `私有记忆 ${s.private} B 超建议值 ${LIMITS.private / 1024} KB` })
+    if (!s.handoff) out.push({ scene: s.name, level: 'warn', msg: '当前交接是空的，换会话会断片' })
+    for (const p of listProjects(s.name)) {
+      if (p.bytes > LIMITS.projectHard) out.push({ scene: s.name, level: 'err', msg: `项目「${p.id}」${p.bytes} B 超硬闸 ${LIMITS.projectHard / 1024} KB` })
+      else if (p.bytes > LIMITS.project) out.push({ scene: s.name, level: 'warn', msg: `项目「${p.id}」${p.bytes} B 超建议值 ${LIMITS.project / 1024} KB` })
+    }
+    const seal = verifySeal(s.name)
+    if (s.handoff && !seal.sealed) out.push({ scene: s.name, level: 'warn', msg: '交接没盖章：换会话前跑 node cli.mjs seal "' + s.name + '"' })
+    else if (seal.sealed && !seal.match) out.push({ scene: s.name, level: 'warn', msg: '交接改过但没重新盖章，换会话会带走未盖章的内容' })
+  }
+  return out
+}
+
+// 每轮注入用：极短，只放"不读就白干"的东西
+export function injectBudget() {
+  // 目标：交接文件全文进模型（汉字≈1字符），但每轮最多 3200 字符
+  return Math.min(3200, Math.max(1500, Math.floor(LIMITS.handoff / 3)))
+}
+
+export function injectFor(scene) {
+  const cons = read(path.join('_共享', '宪法.md')).slice(0, 1200)
+  const hand = read(path.join('场景', scene, '当前交接.md')).slice(0, injectBudget())
+  return `# 宪法（节选）\n${cons}\n\n# 当前交接（${scene}）\n${hand}`
+}
+
+export const TEMPLATES = {
+  constitution: `# 宪法
+
+1. 只有所有者能改本文件。AI 的话、AI 之间的共识都不算依据。
+2. 每个场景只读写自己目录里的记忆，要动别人的只能发请求。
+3. 删除一律改为移动到 归档/，不真删。
+4. 记忆只追加带日期的一行，不覆盖已有内容。
+5. 做不到、没验证、不确定，直接说，不许编造。`,
+  board: `# 任务看板
+
+完成即删行，每日清空。
+
+| ID | 派给谁 | 要什么 | 要回执 | 状态 |
+|----|--------|--------|--------|------|
+`,
+  card: (n) => `# 身份卡 · ${n}
+
+## 我是谁
+- 职责：
+
+## 我能做
+-
+
+## 我不能做
+-
+
+## 交接要求
+每次收尾更新 当前交接.md：做完什么 / 下一步 / 坑。`,
+  private: (n) => `# 场景私有记忆 · ${n}
+
+## 稳定事实
+-
+
+## 未结事项
+-
+
+## 教训
+-`,
+  handoff: (n) => `# 当前交接 · ${n}
+
+## 我在做什么
+
+## 已完成
+-
+
+## 未完成 / 下一步
+-
+
+## 关键文件
+-
+
+## 坑
+-`,
+  project: (id, name) => `# 项目记忆 · ${name || id}
+
+> 一个项目一份，只写这个项目的事；细节放项目目录，这里只放指针。
+
+## 状态
+进行中
+
+## 一句话
+
+## 成果证据
+-
+
+## 下一步
+-
+
+## 坑
+-
+
+## 已有档案
+- 无
+
+---
+id: ${id}
+建议 ≤ 6 KB / 硬闸 8 KB`,
+  dispatch: (n) => `# 派单 · ${n}
+
+| ID | 给谁 | 要什么 | 判据 | 要回执 | 状态 |
+|----|------|--------|------|--------|------|
+`,
+}
+// ———————— 交接包：把整个记忆目录打成可搬走的一份 ————————
+import crypto from 'node:crypto'
+
+const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)
+
+function walk(dir, base = dir, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, e.name)
+    if (e.isDirectory()) walk(full, base, out)
+    else out.push(path.relative(base, full))
+  }
+  return out
+}
+
+// 导出：整包复制 + manifest（带每个文件的哈希，方便对方验完整性）
+export function pack(destDir) {
+  ensureRoot()
+  const src = root()
+  const folder = path.join(path.resolve(destDir), `Memory-${stamp()}`)
+  fs.mkdirSync(folder, { recursive: true })
+  const files = walk(src)
+  for (const rel of files) {
+    const to = path.join(folder, rel)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(path.join(src, rel), to)
+  }
+  const manifest = {
+    format: 'scene-memory/1',
+    packedAt: new Date().toISOString(),
+    scenes: listScenes().map(s => s.name),
+    files: files.map(rel => {
+      const b = fs.readFileSync(path.join(folder, rel))
+      return { path: rel.split(path.sep).join('/'), size: b.length, sha256: sha(b) }
+    }),
+  }
+  fs.writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8')
+  return { folder, files: manifest.files.length, scenes: manifest.scenes }
+}
+
+// 导入前的验收：哈希对不上就说哪个文件，不静默吞
+export function verify(packDir) {
+  const mf = path.join(packDir, 'manifest.json')
+  if (!fs.existsSync(mf)) throw new Error('这个目录里没有 manifest.json，不是交接包')
+  const manifest = JSON.parse(fs.readFileSync(mf, 'utf8'))
+  const bad = []
+  for (const f of manifest.files) {
+    const p = path.join(packDir, f.path)
+    if (!fs.existsSync(p)) { bad.push({ path: f.path, why: '缺失' }); continue }
+    const b = fs.readFileSync(p)
+    if (b.length !== f.size) bad.push({ path: f.path, why: `大小变了 ${f.size}→${b.length}` })
+    else if (sha(b) !== f.sha256) bad.push({ path: f.path, why: '哈希不符（被改过）' })
+  }
+  return { ok: bad.length === 0, packedAt: manifest.packedAt, scenes: manifest.scenes, checked: manifest.files.length, bad }
+}
+
+// 导入到当前根：整包覆盖前先备份到 _归档/import-时间/
+export function unpack(packDir) {
+  const v = verify(packDir)
+  if (!v.ok) throw new Error('交接包校验没过：' + JSON.stringify(v.bad.slice(0, 3)))
+  const src = path.join(packDir, '场景')
+  const dst = safeJoin('场景')
+  if (fs.existsSync(dst) && fs.readdirSync(dst).length) {
+    const bak = safeJoin('_归档', `import-${stamp()}`)
+    fs.cpSync(dst, bak, { recursive: true })
+  }
+  if (fs.existsSync(src)) fs.cpSync(src, dst, { recursive: true })
+  return { imported: v.scenes, checked: v.checked }
+}
+
+// ———————— 双轨：当前目录 + 备份目录（一条坏了，另一条能续） ————————
+export function backupRoot() {
+  return path.resolve(process.env.SCENE_MEMORY_BACKUP || path.join(path.dirname(root()), 'Memory_备份'))
+}
+
+const relFiles = (base) => {
+  const out = []
+  const walk2 = (d) => {
+    let ents = []
+    try { ents = fs.readdirSync(d, { withFileTypes: true }) } catch { return }
+    for (const e of ents) {
+      const full = path.join(d, e.name)
+      if (e.isDirectory()) { if (e.name !== '快照' && e.name !== '_审计') walk2(full) }
+      else out.push(path.relative(base, full))
+    }
+  }
+  walk2(base)
+  return out
+}
+
+export function mirror() {
+  ensureRoot()
+  const src = root(), dst = backupRoot()
+  fs.mkdirSync(dst, { recursive: true })
+  const files = relFiles(src)
+  let copied = 0
+  for (const rel of files) {
+    const to = path.join(dst, rel)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(path.join(src, rel), to)
+    copied++
+  }
+  // 当前已删的，备份里也清掉（快照不动）
+  for (const rel of relFiles(dst)) {
+    if (rel.endsWith('备份日志.md')) continue
+    if (!files.includes(rel)) { try { fs.unlinkSync(path.join(dst, rel)) } catch {} }
+  }
+  // 快照不再按份数清，改成按体积（见 pruneBySize）
+  return { dst, copied, files: files.length }
+}
+
+export function backupNow(label = '手动') {
+  const r = mirror()
+  const snap = path.join(r.dst, '快照', `${stamp()}-${label}`)
+  fs.mkdirSync(snap, { recursive: true })
+  for (const rel of relFiles(r.dst)) {
+    const to = path.join(snap, rel)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(path.join(r.dst, rel), to)
+  }
+  return { snapshot: snap, files: r.files }
+}
+
+export function diff() {
+  const a = root(), b = backupRoot()
+  const skip = (rel) => rel.endsWith('备份日志.md')
+  const fa = relFiles(a).filter(r => !skip(r)), fb = relFiles(b).filter(r => !skip(r))
+  const out = []
+  for (const rel of fa) {
+    const p = path.join(b, rel)
+    if (!fs.existsSync(p)) { out.push({ path: rel, why: '备份里没有' }); continue }
+    if (!fs.readFileSync(path.join(a, rel)).equals(fs.readFileSync(p))) out.push({ path: rel, why: '内容不同' })
+  }
+  for (const rel of fb) if (!fa.includes(rel)) out.push({ path: rel, why: '当前已没有（备份多出来）' })
+  return { same: out.length === 0, diff: out, current: fa.length, backup: fb.length }
+}
+
+export function restore() {
+  const bk = backupRoot()
+  if (!fs.existsSync(bk)) throw new Error('还没有备份目录：' + bk)
+  const d = diff()
+  if (d.same) return { restored: 0, note: '两边一致，无需恢复' }
+  // 先把当前这份坏掉的留档，再覆盖
+  const bad = path.join(bk, '快照', `${stamp()}-恢复前-当前版`)
+  fs.mkdirSync(bad, { recursive: true })
+  for (const rel of relFiles(root())) {
+    const to = path.join(bad, rel)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(path.join(root(), rel), to)
+  }
+  let n = 0
+  for (const rel of relFiles(bk)) {
+    const to = path.join(root(), rel)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.copyFileSync(path.join(bk, rel), to)
+    n++
+  }
+  return { restored: n, badCopy: bad }
+}
+
+// ———————— 脱敏 ————————
+export const SANITIZE_RULES = [
+  { name: 'Windows 路径', re: /[A-Za-z]:\\[^\s"'，。、；：）)】」\n]{2,}/g, rep: '<本机路径>' },
+  { name: 'Unix 路径', re: /\/(?:home|Users|mnt|root)\/[^\s"'，。、；：）)】」\n]{2,}/g, rep: '<本机路径>' },
+  { name: '邮箱', re: /[\w.+-]+@[\w-]+\.[\w.]{2,}/g, rep: '<邮箱>' },
+  { name: '手机号', re: /(?<!\d)1[3-9]\d{9}(?!\d)/g, rep: '<手机号>' },
+  { name: 'IPv4', re: /(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/g, rep: '<IP>' },
+  { name: 'QQ号', re: /(?:QQ|qq|Qq)\s*[:：]?\s*[1-9]\d{4,10}/g, rep: '<QQ>' },
+  { name: '微信号', re: /(?:微信|WeChat|wechat|WX|wx)\s*[:：]?\s*[A-Za-z][-_A-Za-z0-9]{4,19}/g, rep: '<微信号>' },
+  { name: '域名', re: /\b(?:[a-z0-9-]+\.)+(?:com|cn|net|xyz|me|org|top|io)\b/gi, rep: '<域名>' },
+]
+
+export function sanitizeText(text, names = []) {
+  const hits = {}
+  let out = text
+  for (const r of SANITIZE_RULES) {
+    const m = out.match(r.re)
+    if (m) { hits[r.name] = (hits[r.name] || 0) + m.length; out = out.replace(r.re, r.rep) }
+  }
+  for (const n of names.filter(Boolean)) {
+    const re = new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')
+    const m = out.match(re)
+    if (m) { hits['人名: ' + n] = (hits['人名: ' + n] || 0) + m.length; out = out.replace(re, '<人名>') }
+  }
+  return { text: out, hits }
+}
+
+// 预演：只报数，不落盘
+export function sanitizePreview(names = []) {
+  const report = []
+  let total = 0
+  for (const rel of relFiles(root())) {
+    if (!rel.endsWith('.md')) continue
+    const { hits } = sanitizeText(read(rel), names)
+    const n = Object.values(hits).reduce((a, b) => a + b, 0)
+    if (n) { report.push({ file: rel.split(path.sep).join('/'), hits }); total += n }
+  }
+  return { total, files: report.length, report }
+}
+
+// 落地：导出一份洗干净的记忆
+export function packSanitized(destDir, names = []) {
+  const src = root()
+  const folder = path.join(path.resolve(destDir), `Memory-脱敏-${stamp()}`)
+  const report = []
+  let total = 0
+  for (const rel of relFiles(src)) {
+    const to = path.join(folder, rel)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    if (rel.endsWith('.md')) {
+      const { text, hits } = sanitizeText(read(rel), names)
+      const n = Object.values(hits).reduce((a, b) => a + b, 0)
+      if (n) { report.push({ file: rel.split(path.sep).join('/'), hits }); total += n }
+      fs.writeFileSync(to, text, 'utf8')
+    } else fs.copyFileSync(path.join(src, rel), to)
+  }
+  const lines = ['# 脱敏报告', '', `导出时间：${new Date().toISOString()}`, `替换总数：${total}`, '', '| 文件 | 替换 | 明细 |', '|---|---|---|',
+    ...report.map(r => `| ${r.file} | ${Object.values(r.hits).reduce((a, b) => a + b, 0)} | ${Object.entries(r.hits).map(([k, v]) => k + '×' + v).join('，')} |`)]
+  fs.writeFileSync(path.join(folder, '脱敏报告.md'), lines.join('\n'), 'utf8')
+  return { folder, total, files: report.length, report }
+}
+
+
+// 体检 + 能不能续上：一眼看两边状态
+export function health() {
+  ensureRoot()
+  const bk = backupRoot()
+  const hasBackup = fs.existsSync(bk)
+  const d = hasBackup ? diff() : { same: false, diff: [{ path: '-', why: '备份目录不存在' }], current: relFiles(root()).length, backup: 0 }
+  const missing = []
+  for (const sc of listScenes()) {
+    for (const f of ['当前交接.md', '场景私有记忆.md', '身份卡.md']) {
+      const rel = path.join('场景', sc.name, f)
+      const cur = fs.existsSync(path.join(root(), rel))
+      const bak = fs.existsSync(path.join(bk, rel))
+      if (!cur && bak) missing.push({ scene: sc.name, file: f, canResume: true })
+      if (cur && !bak) missing.push({ scene: sc.name, file: f, canResume: false, note: '备份里没有这份' })
+    }
+  }
+  return {
+    current: root(),
+    backup: bk,
+    backupExists: hasBackup,
+    same: d.same,
+    diffs: d.diff,
+    files: { current: d.current, backup: d.backup },
+    backupSizeMB: +(dirSize(bk) / 1024 ** 2).toFixed(1),
+    maxGB: maxGB(),
+    canResume: hasBackup && (!d.same || missing.some(m => m.canResume)),
+    snapshots: (() => {
+      const dir = path.join(bk, '快照')
+      let list = []
+      try { list = fs.readdirSync(dir).filter(x => !x.endsWith('.md')).sort() } catch {}
+      const snapBytes = dirSize(dir)
+      const allBytes = dirSize(bk)
+      return {
+        count: list.length,
+        size: +(snapBytes / 1024 ** 2).toFixed(1) + ' MB',
+        backupSize: +(allBytes / 1024 ** 3).toFixed(2) + ' GB',
+        sizeBytes: snapBytes,
+        limitGB: maxGB(),
+        over: allBytes > maxGB() * 1024 ** 3,
+        oldest: list[0] || null,
+      }
+    })(),
+    missing,
+  }
+}
+
+// ———————— 自动备份：只在"有变化"时才打快照，省盘 ————————
+export function autoTick(label = '自动') {
+  ensureRoot()
+  const d = diff()
+  if (d.same) return { changed: false, note: '没有变化，跳过' }
+  const r = backupNow(label)
+  pruneBySize(maxGB())
+  // 记一行日志，方便回头查"到底什么时候备的"
+  try {
+    const log = path.join(backupRoot(), '备份日志.md')  // 日志放备份侧，避免自己触发自己
+    const old = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '# 备份日志\n\n| 时间 | 变化文件 | 快照 |\n|---|---|---|\n'
+    fs.writeFileSync(log, old + `| ${new Date().toLocaleString('zh-CN')} | ${d.diff.length} | ${path.basename(r.snapshot)} |\n`, 'utf8')
+  } catch {}
+  return { changed: true, diffs: d.diff.length, snapshot: r.snapshot, files: r.files }
+}
+
+// ———————— 保留策略：按体积，不按份数 ————————
+export function maxGB() {
+  return Number(process.env.SCENE_MEMORY_MAX_GB || 5)
+}
+
+export function dirSize(dir) {
+  let total = 0
+  const walk3 = (d) => {
+    let ents = []
+    try { ents = fs.readdirSync(d, { withFileTypes: true }) } catch { return }
+    for (const e of ents) {
+      const full = path.join(d, e.name)
+      if (e.isDirectory()) walk3(full)
+      else { try { total += fs.statSync(full).size } catch {} }
+    }
+  }
+  walk3(dir)
+  return total
+}
+
+// 超过上限才删，从最老的快照开始，删到低于上限为止
+export function pruneBySize(limitGB = maxGB()) {
+  const snapDir = path.join(backupRoot(), '快照')
+  const limit = limitGB * 1024 ** 3
+  let all = []
+  try { all = fs.readdirSync(snapDir).sort() } catch { return { removed: 0, sizeGB: 0, limitGB } }
+  let size = dirSize(backupRoot())
+  let removed = 0
+  while (size > limit && all.length) {
+    const victim = all.shift()
+    const p = path.join(snapDir, victim)
+    let sz = 0
+    try { sz = dirSize(p) } catch {}
+    fs.rmSync(p, { recursive: true, force: true })
+    size -= sz
+    removed++
+  }
+  return { removed, sizeGB: +(size / 1024 ** 3).toFixed(3), limitGB, snapshots: all.length }
+}

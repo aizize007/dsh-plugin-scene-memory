@@ -1,0 +1,192 @@
+# 场景记忆 · dsh-plugin-scene-memory
+
+> 给 DeepSeek Harness（DSH）用的记忆插件：**把 AI 的记忆从对话流里搬出来，单独存成文件**。
+> 换会话不用重新讲一遍背景，记忆超了会被闸门拦下，随时能回到上一轮的状态。
+
+![记忆面板](预览-新界面.png)
+![神经元视图](预览-粒子.png)
+![沉浸模式](预览-沉浸.png)
+
+---
+
+## 它解决什么问题
+
+AI 的上下文窗口是有限的，而人干一件事往往要跨很多轮、很多天。
+
+常规做法是把历史一股脑塞回去，结果是：**前面几千字全是废话，真正要用的三句话被淹了**；或者换个会话，昨天谈定的方案就"失忆"了。
+
+这个插件换了个思路：**记忆是一个文件夹，不是一个字符串**。
+
+- 每个场景（项目）有自己的一份私有记忆、一份"当前交接"、一份身份卡和派单表；
+- 每轮真正注入模型的只有 **宪法 + 当前交接**，也就是"这次要干什么"的浓缩版；
+- 交接写了多少字有硬闸：超过 **6 KB** 直接拒写，逼你先压缩再写；
+- 私有记忆随便长（建议 24 KB，硬闸 40 KB），因为它不每轮注入，是"要用时去查"的部分；
+- 交接改完必须**盖章**（sha256 前 16 位），没盖章的交接会被体检拦下，防止"改了但没交代清楚"就换会话。
+
+一句话：**该进模型的短，该留档的长，长的那部分按需取。**
+
+## 两种视图
+
+| 视图 | 用途 |
+| --- | --- |
+| 记忆面板 | 按 tab 编辑私有记忆 / 交接 / 身份卡 / 派单 / 项目 / 摘要，右上角实时显示当前占用字节数 |
+| 神经元视图 | 把场景、记忆文件、项目之间的引用关系画成 3D 粒子网络，节点是 180–700 颗真实粒子聚成的球，边上还有流动的粒子 |
+
+支持沉浸模式（顶栏按钮 / 工具条 ⛶ / 快捷键 `F`，`Esc` 退出，鼠标静止 3.4 秒自动淡出控件），也可以直接开 `http://127.0.0.1:7788/?imm=1`。
+
+## 安装
+
+### 方式一：DSH 应用内添加（推荐）
+
+DSH 里 **插件 → 添加插件**，输入框填下面任一形式：
+
+```
+dsh-plugin-scene-memory                                  # 从 npm 装
+https://github.com/aizeze/dsh-plugin-scene-memory        # 从 GitHub 装
+C:\Users\你\.dsh\plugins\scene-memory                     # 从本地目录装
+```
+
+### 方式二：命令行装（等价的底层操作）
+
+DSH 的插件清单是 Cordis 的**补丁层**，装一个插件要做两件事：
+
+```powershell
+# 1) 把包放进 profile 的依赖里（DSH 自带 pnpm，路径按你的安装位置调整）
+cd $env:USERPROFILE\.dsh\profiles\desktop
+& "D:\...\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin\node.exe" `
+  "D:\...\dependencies\pnpm\bin\pnpm.cjs" add "file:C:\Users\你\.dsh\plugins\scene-memory"
+```
+
+```yaml
+# 2) 在 cordis.patch.yml 末尾追加（注意是 insert，不是直接写 - id:）
+- insert:
+    - id: scene-memory
+      name: "dsh-plugin-scene-memory"
+      config: {}
+```
+
+> ⚠️ 这里有个坑：`cordis.patch.yml` 是**补丁**，不是清单。
+> 直接写 `- id: scene-memory` 会被判成"要找的条目不存在"（`patch: entry "scene-memory" not found`），
+> 必须写在 `insert:` 下面才是"新增"。这个是实测出来的，写错了插件不会报错，只是**静默不加载**。
+
+改完重启 DSH。验证是否成功：
+
+```powershell
+Get-NetTCPConnection -LocalPort 7788 -State Listen   # 面板端口起来了 = 插件 apply 跑过了
+```
+
+### 方式三：Windows 一键脚本
+
+```powershell
+.\一键安装.cmd
+```
+
+脚本会把插件拷到 `~\.dsh\plugins\scene-memory`、初始化记忆、盖章示例交接。卸载用 `一键卸载.cmd`（会问你要不要保留记忆到文档目录）。
+
+## 装完能干什么
+
+插件会给模型挂上 10 个工具，它自己会判断什么时候用：
+
+| 工具 | 作用 |
+| --- | --- |
+| `memory_read` | 读某个场景的记忆文件 |
+| `memory_write` | 写记忆（自动套 6 / 24 / 40 KB 闸门，超了告诉你要删多少字节） |
+| `memory_summary` | 把这一轮摘要落成新文件，不覆盖旧的 |
+| `memory_handoff` | 换会话：归档旧交接，开一份空白交接 |
+| `memory_check` | 体检：谁超线了、哪份交接是空的、谁改了没盖章 |
+| `memory_dispatch` | 往派单表追加一条（给谁、要什么、要不要回执） |
+| `memory_project` | 项目记忆的增删查改（建议 ≤6 KB / 硬闸 8 KB） |
+| `memory_seal` | 给交接盖章 / 校验章 |
+| `memory_backup` | 整份记忆镜像 + 打时间戳快照 |
+| `memory_restore` | 出事了用备份覆盖回来（当前这份先留档） |
+
+另外每轮会自动注入"宪法 + 当前交接"，不用模型主动去读。
+
+## 命令行
+
+装上以后除了在 DSH 里用，也能直接命令行操作（零依赖，只要 Node ≥ 18）：
+
+```bash
+node cli.mjs init                       # 建目录结构
+node cli.mjs list                       # 有哪些场景
+node cli.mjs check                      # 体检
+node cli.mjs write 代码开发 场景私有记忆.md -f note.md
+node cli.mjs handoff 代码开发           # 换会话
+node cli.mjs seal 代码开发              # 盖章
+node cli.mjs backup                     # 备份
+node cli.mjs view                       # 起面板
+```
+
+完整 26 条命令：`init list new read write summary handoff limits project seal audit check inject backup mirror diff restore sanitize pack verify unpack auto watch prune view`。
+
+## 数据放哪
+
+默认在 `~/.dsh-scene-memory/`，改路径用环境变量 `SCENE_MEMORY_ROOT`。
+
+```
+Memory/
+├── 场景/
+│   └── 代码开发/
+│       ├── 身份卡.md
+│       ├── 场景私有记忆.md        # 建议 24 KB，硬闸 40 KB
+│       ├── 当前交接.md            # 硬闸 6 KB，每轮注入
+│       ├── 派单.md
+│       ├── 摘要/                  # 一轮一份，永不覆盖
+│       └── 项目记忆/<id>.md       # 建议 6 KB，硬闸 8 KB
+├── _共享/
+│   ├── 宪法.md                    # 永不变的规则
+│   ├── 任务看板.md
+│   └── 项目.json                  # 项目路由表
+├── _审计/
+│   └── 写入日志.jsonl             # 每次写盘都留痕
+└── _归档/
+```
+
+备份在 `Memory_备份/`：整份镜像 + `快照/<时间戳>-<标签>/`，默认每 30 分钟自动打一次（只在内容变了才打），总容量超过 5 GB 自动清理最旧的。
+
+## 配置
+
+全部用环境变量，不写死在代码里：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `SCENE_MEMORY_ROOT` | `~/.dsh-scene-memory/Memory` | 记忆根目录 |
+| `SCENE_MEMORY_HANDOFF_KB` | 6 | 当前交接硬闸 |
+| `SCENE_MEMORY_PRIVATE_KB` | 24 | 私有记忆建议线 |
+| `SCENE_MEMORY_PRIVATE_HARD_KB` | 40 | 私有记忆硬闸 |
+| `SCENE_MEMORY_PROJECT_KB` | 6 | 项目记忆建议线 |
+| `SCENE_MEMORY_PROJECT_HARD_KB` | 8 | 项目记忆硬闸 |
+| `SCENE_MEMORY_MAX_GB` | 5 | 备份总容量上限 |
+| `SCENE_MEMORY_AUTO_MIN` | 30 | 自动备份间隔（分钟），0 = 关 |
+| `SCENE_MEMORY_PORT` | 7788 | 面板端口 |
+| `SCENE_MEMORY_UI` | 1 | 设为 0 不自动起面板 |
+
+## 为什么是 6 KB
+
+因为要让"当前交接"**完整地**进模型，而不是被截断。
+
+中文 1 个字 3 字节，6 KB 约 2000 字；注入预算取 `min(3200, 交接上限对应汉字数)`，也就是说 6 KB 的交接能 100% 进去。
+
+之前试过 4 KB（约 1365 字，也能 100%），但写不下一个稍复杂的任务；试过 20 KB（约 45% 能进模型），等于自己骗自己。**6 KB 是"能完整注入"和"够写清楚一件事"的交点**。
+
+私有记忆不参与每轮注入，所以可以放到 40 KB —— 它是查的，不是灌的。
+
+## 兼容性
+
+- 在 **DSH 0.2.2-rc.5**（Electron 桌面版）+ Windows 11 上实测通过：10 个工具全部注册、系统提示注入生效、面板正常起。
+- 插件按 Cordis 规范写：`export const inject`、`ctx.tools.register({ ..., output: { schema, render }, execute })`、`ctx.systemPrompt.section(...)`。
+- 不要去掉 `inject`：Cordis 在插件声明依赖前访问 `ctx.tools` 会直接抛 `cannot get property "tools" without inject`，而 DSH 只会打一行 `1 entry did not activate` 的警告 —— 很容易误判成"装了但没效果"。
+
+## 目录
+
+```
+plugin/index.js     Cordis 适配层（工具注册、注入、起面板）
+core/memory.mjs     全部读写规则和闸门，插件和面板共用，谁都不能绕过
+ui/index.html       面板：星云玻璃主题 + 3D 粒子神经元
+server.mjs          零依赖 HTTP 服务（16 个接口）
+cli.mjs             命令行（26 条）
+```
+
+## License
+
+MIT © 艾则则·吾斯曼

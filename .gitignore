@@ -1,0 +1,16 @@
+// 依赖与产物
+node_modules/
+*.tgz
+*.log
+
+// 运行时数据（记忆本身不该进仓库）
+Memory/
+Memory_备份/
+boot.log
+
+// 系统杂物
+.DS_Store
+Thumbs.db
+desktop.ini
+*.bak
+*.tmp

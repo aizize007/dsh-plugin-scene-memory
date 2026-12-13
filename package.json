@@ -1,0 +1,77 @@
+{
+  "name": "dsh-plugin-scene-memory",
+  "version": "1.7.0",
+  "description": "DSH 场景记忆插件：把 AI 的记忆放在单独文件夹里，6KB 交接硬闸 / 24KB 建议线 / 40KB 私有硬闸，带会话摘要、换会话交接、写盘审计、定时备份和一个星云风浏览器面板",
+  "type": "module",
+  "license": "MIT",
+  "author": "艾则则·吾斯曼 (aizeze)",
+  "main": "plugin/index.js",
+  "bin": {
+    "scene-memory": "cli.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "init": "node cli.mjs init",
+    "check": "node cli.mjs check"
+  },
+  "dsh": {
+    "plugin": true,
+    "displayName": "场景记忆",
+    "entry": "plugin/index.js",
+    "panel": "http://127.0.0.1:7788",
+    "inject": [
+      "tools",
+      "systemPrompt"
+    ]
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "memory",
+    "agent",
+    "context",
+    "scene-memory"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aizeze/dsh-plugin-scene-memory.git"
+  },
+  "homepage": "https://github.com/aizeze/dsh-plugin-scene-memory#readme",
+  "bugs": {
+    "url": "https://github.com/aizeze/dsh-plugin-scene-memory/issues"
+  },
+  "files": [
+    "plugin/",
+    "core/",
+    "ui/",
+    "cli.mjs",
+    "server.mjs",
+    "README.md",
+    "LICENSE",
+    "预览-新界面.png",
+    "预览-粒子.png",
+    "预览-沉浸.png",
+    "预览-神经元.png",
+    "预览-粒子-近景.png",
+    "预览-编辑区.png",
+    "预览-记忆面板.png",
+    "一键安装.cmd",
+    "一键卸载.cmd",
+    "一键安装.sh",
+    "安装到DSH.ps1",
+    "卸载DSH插件.ps1",
+    "看面板.cmd",
+    "安装自动备份.cmd",
+    "卸载自动备份.cmd",
+    "设置阈值.cmd",
+    "恢复默认阈值.cmd",
+    "切换阈值.cmd",
+    "发布到npm.ps1",
+    "发布到npm.cmd"
+  ]
+}

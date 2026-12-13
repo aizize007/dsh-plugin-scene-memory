@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>场景记忆 · 控制台</title>
+<style>
+  :root{
+    --bg0:#05070f; --bg1:#0a1020;
+    --glass:rgba(19,26,44,.58); --glass2:rgba(28,38,62,.72);
+    --line:rgba(140,170,255,.13); --line2:rgba(140,170,255,.28);
+    --text:#e7eefb; --dim:#8593ad; --dim2:#5f6c85;
+    --blue:#5b8cff; --violet:#9a6bff; --cyan:#22d3ee;
+    --ok:#37d67a; --warn:#f0b429; --err:#ff5b6e;
+    --grad:linear-gradient(135deg,#5b8cff 0%,#9a6bff 55%,#22d3ee 100%);
+    --shadow:0 18px 50px -22px rgba(0,0,0,.9);
+  }
+  *{box-sizing:border-box}
+  html{background:#04060c}
+  html,body{height:100%;margin:0}
+  body{
+    margin:0;height:100vh;display:flex;overflow:hidden;color:var(--text);
+    font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+    background:
+      radial-gradient(920px 620px at 10% -12%, rgba(91,140,255,.18), transparent 62%),
+      radial-gradient(820px 700px at 94% 4%, rgba(154,107,255,.16), transparent 64%),
+      radial-gradient(760px 560px at 62% 112%, rgba(34,211,238,.11), transparent 62%),
+      linear-gradient(180deg,#080d18 0%,#04060c 72%);
+  }
+  body::before{
+    content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
+    background-image:radial-gradient(rgba(160,190,255,.10) 1px, transparent 1px);
+    background-size:26px 26px;mask-image:radial-gradient(circle at 50% 40%,#000 0%,transparent 78%);
+  }
+  aside,main{position:relative;z-index:1}
+
+  /* ── 左侧栏 ── */
+  aside{width:264px;flex:0 0 264px;display:flex;flex-direction:column;padding:14px 10px 14px 14px;gap:10px;
+    transition:width .34s cubic-bezier(.4,0,.2,1),flex-basis .34s,padding .34s,opacity .26s}
+  .brand{
+    padding:14px 16px;border-radius:16px;font-weight:700;letter-spacing:.6px;font-size:14.5px;
+    background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(22px) saturate(140%);
+    box-shadow:var(--shadow);position:relative;overflow:hidden
+  }
+  .brand::after{content:'';position:absolute;inset:0;background:linear-gradient(120deg,rgba(91,140,255,.14),transparent 45%,rgba(154,107,255,.12));pointer-events:none}
+  .brand small{display:block;color:var(--dim2);font-weight:400;font-size:10.5px;margin-top:3px;letter-spacing:0;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .scenes{flex:1;overflow:auto;padding:2px 4px 2px 0;scrollbar-width:thin}
+  .scenes::-webkit-scrollbar{width:6px}
+  .scenes::-webkit-scrollbar-thumb{background:rgba(140,170,255,.22);border-radius:3px}
+  .scene{position:relative;padding:10px 12px;border-radius:13px;cursor:pointer;margin-bottom:7px;
+    border:1px solid transparent;background:rgba(255,255,255,.028);transition:.18s}
+  .scene:hover{background:rgba(255,255,255,.062);border-color:var(--line);transform:translateY(-1px)}
+  .scene.active{background:linear-gradient(135deg,rgba(91,140,255,.22),rgba(154,107,255,.13) 70%,rgba(34,211,238,.10));
+    border-color:rgba(120,160,255,.42);box-shadow:0 10px 26px -16px rgba(91,140,255,.95)}
+  .scene.active::before{content:'';position:absolute;left:5px;top:12px;bottom:12px;width:3px;border-radius:3px;background:var(--grad)}
+  .scene .n{font-weight:600;font-size:13.5px}
+  .scene .m{font-size:10.5px;color:var(--dim2);display:flex;gap:9px;margin-top:3px}
+  .scene .m i{font-style:normal}
+  .over{color:var(--err)!important}
+  .sidefoot{border-top:1px solid var(--line);padding-top:10px;display:flex;gap:7px}
+
+  /* ── 控件 ── */
+  input,textarea,button{font-family:inherit;font-size:13px;color:var(--text)}
+  input{background:rgba(8,12,22,.75);border:1px solid var(--line);border-radius:10px;padding:8px 11px;width:100%;outline:none;transition:.16s}
+  input:focus{border-color:rgba(120,160,255,.55);box-shadow:0 0 0 3px rgba(91,140,255,.14)}
+  button{background:rgba(255,255,255,.055);border:1px solid var(--line);border-radius:10px;padding:8px 13px;cursor:pointer;transition:.16s;white-space:nowrap}
+  button:hover{background:rgba(255,255,255,.11);border-color:var(--line2);transform:translateY(-1px)}
+  button.primary{background:var(--grad);border:0;color:#fff;font-weight:600;
+    box-shadow:0 10px 24px -14px rgba(91,140,255,1),inset 0 1px 0 rgba(255,255,255,.24)}
+  button.primary:hover{filter:brightness(1.08)}
+  button.ghost{background:transparent}
+
+  /* ── 顶栏 ── */
+  main{flex:1;display:flex;flex-direction:column;min-width:0;padding:14px 16px 10px 12px;gap:10px}
+  header{display:flex;align-items:center;gap:12px;padding:9px 14px;border-radius:16px;flex-wrap:wrap;
+    background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(24px) saturate(150%);box-shadow:var(--shadow)}
+  header h1{font-size:16.5px;margin:0;font-weight:650;letter-spacing:.3px;
+    background:linear-gradient(120deg,#fff,#bcd0ff 60%,#9a6bff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .tabs{display:flex;gap:5px;margin-left:6px;flex-wrap:wrap}
+  .tab{padding:6px 12px;border-radius:999px;border:1px solid transparent;cursor:pointer;font-size:12px;color:var(--dim);
+    background:rgba(255,255,255,.04);transition:.16s}
+  .tab:hover{color:var(--text);background:rgba(255,255,255,.09)}
+  .tab.active{background:linear-gradient(135deg,rgba(91,140,255,.34),rgba(154,107,255,.26));color:#fff;
+    border-color:rgba(140,170,255,.45);box-shadow:0 6px 18px -12px rgba(91,140,255,1)}
+  .spacer{flex:1}
+  .meter{width:124px}
+  .meter .bar{height:6px;background:rgba(8,12,22,.85);border-radius:99px;overflow:hidden;border:1px solid var(--line)}
+  .meter .fill{height:100%;background:linear-gradient(90deg,#37d67a,#22d3ee);transition:width .25s;border-radius:99px}
+  .meter .txt{font-size:10.5px;color:var(--dim2);margin-top:3px;text-align:right}
+
+  /* ── 编辑区 ── */
+  .editor,.sums{flex:1;display:flex;min-height:0;border-radius:16px;overflow:hidden;
+    background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(24px) saturate(140%);box-shadow:var(--shadow)}
+  textarea{flex:1;resize:none;border:0;outline:none;background:transparent;padding:20px 24px;
+    font:13px/1.9 ui-monospace,"JetBrains Mono",Consolas,"Courier New",monospace;tab-size:2;color:#dbe6f8}
+  textarea::placeholder{color:var(--dim2)}
+  .sumlist{width:262px;border-right:1px solid var(--line);overflow:auto;padding:8px}
+  .sumlist .item{padding:9px 11px;border-radius:10px;cursor:pointer;font-size:12px;color:var(--dim);word-break:break-all;transition:.15s}
+  .sumlist .item:hover{background:rgba(255,255,255,.06);color:var(--text)}
+  .sumlist .item.active{background:linear-gradient(135deg,rgba(91,140,255,.24),rgba(154,107,255,.16));color:#fff}
+  .newsum{border-top:1px solid var(--line);padding:9px;display:flex;gap:7px}
+  .empty{color:var(--dim2);padding:44px;text-align:center}
+
+  /* ── 状态条 ── */
+  .status{padding:7px 16px;border-radius:13px;font-size:11.5px;color:var(--dim2);display:flex;gap:18px;flex-wrap:wrap;
+    background:rgba(19,26,44,.44);border:1px solid var(--line);backdrop-filter:blur(18px)}
+  .status b{color:var(--ok);font-weight:600}
+  .status .bad{color:var(--err)}
+  .toast{position:fixed;right:22px;bottom:22px;background:var(--grad);color:#fff;padding:10px 16px;border-radius:12px;
+    font-size:13px;opacity:0;transform:translateY(10px);transition:.24s;z-index:200;box-shadow:0 16px 36px -16px rgba(91,140,255,.9)}
+  .toast.show{opacity:1;transform:none}
+  .toast.err{background:linear-gradient(135deg,#ff5b6e,#b3243c)}
+
+  /* ── 神经元 ── */
+  .graph{flex:1;display:flex;flex-direction:column;min-height:0;position:relative;border-radius:18px;overflow:hidden;
+    border:1px solid var(--line);
+    background:
+      radial-gradient(720px 520px at 50% 42%, rgba(46,72,140,.34) 0%, rgba(10,15,28,.9) 62%, #04060c 100%),
+      linear-gradient(180deg,#070b16,#03050a)}
+  .graph::after{content:'';position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(circle at 50% 45%,transparent 42%,rgba(3,5,10,.72) 100%)}
+  .gtools{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:5;display:flex;gap:7px;align-items:center;
+    padding:7px 9px;border-radius:14px;flex-wrap:nowrap;width:max-content;max-width:calc(100% - 24px);justify-content:center;
+    background:rgba(14,20,36,.62);border:1px solid var(--line);backdrop-filter:blur(22px) saturate(160%);
+    box-shadow:0 14px 34px -20px rgba(0,0,0,.95)}
+  .gtools input{background:rgba(6,10,18,.8);border:1px solid var(--line);border-radius:9px;color:var(--text);
+    padding:6px 11px;font-size:12px;width:168px;outline:none}
+  .gtools input:focus{border-color:rgba(120,160,255,.55)}
+  .gtools button{background:rgba(255,255,255,.05);border:1px solid transparent;color:var(--dim);border-radius:9px;
+    padding:5px 10px;font-size:11.5px;cursor:pointer;transition:.16s}
+  .gtools button:hover{color:var(--text);background:rgba(255,255,255,.11)}
+  .gtools button.on{border-color:rgba(120,170,255,.5);color:#8fc4ff;background:rgba(91,140,255,.16);
+    box-shadow:0 0 14px -6px rgba(91,140,255,1)}
+  .gtools button.imm{border-color:rgba(154,107,255,.55);color:#c7b3ff;background:rgba(154,107,255,.18)}
+  .gstat2{position:absolute;right:14px;top:58px;z-index:5;font-size:11px;color:var(--dim2);padding:6px 11px;border-radius:10px;
+    background:rgba(14,20,36,.5);border:1px solid var(--line);backdrop-filter:blur(14px);max-width:46%;text-align:right}
+  .gstat2 b{color:#8fc4ff;font-weight:600}
+  #gcanvas{flex:1;width:100%;display:block;cursor:grab;touch-action:none;position:relative;z-index:2}
+  #gcanvas:active{cursor:grabbing}
+  .glegend{position:absolute;left:50%;transform:translateX(-50%);bottom:10px;z-index:5;display:flex;gap:13px;flex-wrap:wrap;
+    justify-content:center;font-size:11px;color:var(--dim);pointer-events:none;padding:7px 14px;border-radius:12px;
+    background:rgba(14,20,36,.5);border:1px solid var(--line);backdrop-filter:blur(16px);max-width:calc(100% - 24px)}
+  .glegend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle;
+    box-shadow:0 0 8px currentColor}
+  .ginfo{position:absolute;right:14px;top:104px;z-index:6;width:250px;background:rgba(16,23,40,.9);
+    border:1px solid var(--line);border-radius:14px;padding:13px;font-size:12px;line-height:1.7;
+    box-shadow:0 20px 44px -22px rgba(0,0,0,.98);backdrop-filter:blur(22px)}
+  .ginfo b{color:#8fc4ff}
+  .ginfo .k{color:var(--dim2)}
+  .ginfo button{margin-top:9px;background:var(--grad);border:0;color:#fff;border-radius:9px;padding:6px 10px;font-size:12px;cursor:pointer;width:100%}
+
+  /* ── 沉浸模式 ── */
+  body.imm aside{width:0;flex-basis:0;padding:0 0 0 0;opacity:0;overflow:hidden}
+  body.imm main{padding:0;position:fixed;inset:0;z-index:40}
+  body.imm .graph{border:0;border-radius:0;height:100%}
+  body.imm header{position:fixed;left:18px;top:16px;z-index:60;padding:8px 10px;gap:8px;
+    opacity:0;pointer-events:none;transition:opacity .32s}
+  body.imm.awake header{opacity:1;pointer-events:auto}
+  body.imm header .tabs,body.imm header .meter,body.imm header .ghost,body.imm header .primary,body.imm header #immBtn{display:none}
+  body.imm.awake #gimmOut{opacity:1;pointer-events:auto}
+  body.imm .status{display:none}
+  body.imm .gtools,body.imm .glegend{opacity:1;transition:opacity .4s}
+  body.imm:not(.awake) .gtools,body.imm:not(.awake) .glegend{opacity:0;pointer-events:none}
+  #gimmOut{position:fixed;left:18px;bottom:18px;z-index:60;opacity:0;pointer-events:none;transition:opacity .3s;
+    background:rgba(14,20,36,.7);border:1px solid var(--line);backdrop-filter:blur(20px);font-size:12px;color:var(--dim);
+    border-radius:12px;padding:7px 12px}
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand">场景记忆 <small id="rootLabel">读取中…</small></div>
+  <div class="scenes" id="scenes"></div>
+  <div class="sidefoot">
+    <input id="newName" placeholder="新场景名">
+    <button onclick="newScene()">+</button>
+  </div>
+</aside>
+
+<main>
+  <header>
+    <h1 id="title">未选择场景</h1>
+    <div class="tabs" id="tabs">
+      <div class="tab" data-f="场景私有记忆.md">私有记忆</div>
+      <div class="tab" data-f="当前交接.md">当前交接</div>
+      <div class="tab" data-f="身份卡.md">身份卡</div>
+      <div class="tab" data-f="派单.md">派单</div>
+      <div class="tab" data-f="proj">项目</div>
+      <div class="tab" data-f="graph">神经元</div>
+      <div class="tab" data-s="sum">会话摘要</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="meter">
+      <div class="bar"><div class="fill" id="mfill" style="width:0"></div></div>
+      <div class="txt" id="mtxt">—</div>
+    </div>
+    <button class="ghost" onclick="doHandoff()" title="归档旧交接并开新的一份">换会话</button>
+    <button class="ghost" onclick="doBackup()" title="整包镜像 + 打一份快照">备份</button>
+    <button class="ghost" onclick="doRestore()" title="从备份把这一份续上">恢复</button>
+    <button class="primary" onclick="save(true)">保存</button>
+    <button class="ghost" id="immBtn" onclick="toggleImm()" title="隐藏面板，只留神经元（快捷键 F）">沉浸</button>
+  </header>
+
+  <div class="editor" id="editorWrap">
+    <textarea id="ed" spellcheck="false" placeholder="选择左侧场景开始"></textarea>
+  </div>
+
+  <div class="sums" id="sumWrap" style="display:none">
+    <div class="sumlist" id="sumList"></div>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <textarea id="sumEd" spellcheck="false" placeholder="写这一次会话的摘要…（Ctrl+S 存成一份新文件，不覆盖旧的）"></textarea>
+      <div class="newsum">
+        <input id="sumTitle" placeholder="标题（可选）">
+        <button class="primary" onclick="saveSummary()">存为新摘要</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="sums" id="projWrap" style="display:none">
+    <div class="sumlist" id="projList"></div>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div class="empty" id="projHint">选左边一个项目开始；一个项目一份文件，建议 ≤6 KB / 硬闸 8 KB</div>
+      <div class="newsum">
+        <input id="projName" placeholder="新项目名（如：客户对账系统）">
+        <button class="primary" onclick="newProject()">新建项目</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="graph" id="graphWrap" style="display:none">
+    <div class="gtools">
+      <input id="gq" placeholder="搜场景 / 文件 / 路径…" oninput="gSearch(this.value)">
+      <button id="gspin" class="on" onclick="gToggleSpin()">自转：开</button>
+      <button onclick="gReset()">复位</button>
+      <button id="gonly" onclick="gToggleOnly()">只看记忆</button>
+      <button id="glab" class="on" onclick="gToggleLabels()">标签：自动</button>
+      <button onclick="gLoad()">↻ 重读</button>
+      <button class="imm" onclick="toggleImm()" title="全屏沉浸，只留粒子（F）">⛶ 沉浸</button>
+    </div>
+    <div class="gstat2" id="gstat"></div>
+    <canvas id="gcanvas"></canvas>
+    <div class="ginfo" id="ginfo" style="display:none"></div>
+    <div class="glegend" id="glegend"></div>
+  </div>
+
+  <div class="status">
+    <span id="st">就绪</span>
+    <span id="sizeInfo"></span>
+    <span id="bk">备份 —</span>
+    <span id="ck"></span>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+<div id="gimmOut" onclick="toggleImm(false)">沉浸中 · 按 Esc 或 F 退出</div>
+
+<script>
+let LIM = { '当前交接.md': 4096, '场景私有记忆.md': 16384, '__hard': 32768 };
+fetch('/api/config').then(r => r.json()).then(c => {
+  LIM = { '当前交接.md': c.limits.handoff, '场景私有记忆.md': c.limits.private, '__hard': c.limits.privateHard, '__proj': c.limits.project, '__projHard': c.limits.projectHard };
+  if (state.scene) updateMeter(new Blob([$('ed').value]).size);
+}).catch(() => {});
+let state = { scene: null, tab: '场景私有记忆.md', sumFile: null, dirty: false };
+
+const $ = (id) => document.getElementById(id);
+const toast = (m, bad) => { const t = $('toast'); t.textContent = m; t.className = 'toast show' + (bad ? ' err' : ''); clearTimeout(t._t); t._t = setTimeout(() => t.className = 'toast', 1800); };
+const kb = (b) => (b / 1024).toFixed(1) + ' KB';
+
+/* ── 沉浸模式 ── */
+let immReturnTab = null, idleTimer = null;
+function resetIdle() {
+  document.body.classList.add('awake');
+  clearTimeout(idleTimer);
+  if (!document.body.classList.contains('imm')) return;
+  idleTimer = setTimeout(() => document.body.classList.remove('awake'), 3400);
+}
+async function toggleImm(on) {
+  const want = (on === undefined) ? !document.body.classList.contains('imm') : !!on;
+  if (want === document.body.classList.contains('imm')) return;
+  if (want) {
+    if (state.tab !== 'graph') { immReturnTab = state.tab; await openTab('graph'); }
+    document.body.classList.add('imm');
+    $('immBtn').textContent = '退出沉浸';
+    try { await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch (e) {}
+    resetIdle();
+  } else {
+    document.body.classList.remove('imm', 'awake');
+    clearTimeout(idleTimer);
+    $('immBtn').textContent = '沉浸';
+    if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (e) {} }
+    if (immReturnTab) { const t = immReturnTab; immReturnTab = null; await openTab(t); }
+  }
+  setTimeout(() => { const c = gCanvas(); if (c) { c.width = 0; c.height = 0; } }, 80);
+}
+window.addEventListener('load', () => {
+  if (new URLSearchParams(location.search).get('imm') === '1') setTimeout(() => toggleImm(true), 260);
+});
+window.addEventListener('mousemove', resetIdle, { passive: true });
+window.addEventListener('mousedown', resetIdle, { passive: true });
+window.addEventListener('wheel', resetIdle, { passive: true });
+document.addEventListener('keydown', e => {
+  const tag = (document.activeElement || {}).tagName || '';
+  if (tag === 'TEXTAREA' || tag === 'INPUT') return;
+  if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleImm(); }
+  if (e.key === 'Escape' && document.body.classList.contains('imm')) toggleImm(false);
+});
+
+async function api(p, opt) {
+  const r = await fetch(p, opt);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+async function loadTree() {
+  const t = await api('/api/tree');
+  $('rootLabel').textContent = t.root;
+  const box = $('scenes');
+  if (!t.scenes.length) { box.innerHTML = '<div class="empty">还没有场景，左下角新建</div>'; return; }
+  box.innerHTML = t.scenes.map(s => `
+    <div class="scene ${s.name === state.scene ? 'active' : ''}" onclick="openScene('${s.name}')">
+      <div class="n">${s.name}</div>
+      <div class="m">
+        <i class="${s.handoff > LIM['当前交接.md'] ? 'over' : ''}">交接 ${kb(s.handoff)}</i>
+        <i class="${s.private > LIM.__hard ? 'over' : ''}">私有 ${kb(s.private)}</i>
+        <i>摘要 ${s.summaries}</i>
+      </div>
+    </div>`).join('');
+  const errs = t.check.filter(c => c.level === 'err');
+  $('ck').innerHTML = errs.length ? `<span class="bad">${errs.length} 项超限</span>` : (t.check.length ? `${t.check.length} 条提醒` : '体检正常');
+  // 首次进入自动打开一个场景：优先 hash，其次第一个
+  if (!state.scene && t.scenes.length) {
+    const want = decodeURIComponent(location.hash.slice(1));
+    const pick = t.scenes.find(s => s.name === want) || t.scenes[0];
+    await openScene(pick.name);
+  }
+}
+
+async function refreshHealth() {
+  try {
+    const h = await api('/api/health');
+    const el = $('bk');
+    if (!h.backupExists) { el.innerHTML = '备份 <span class="bad">未建立</span>'; return; }
+    const sn = h.snapshots || {};
+    const snTxt = `${sn.count || 0} 份快照 / ${sn.backupSize || '0'}（上限 ${sn.limitGB} GB）`;
+    if (h.same) { el.innerHTML = `<b>备份 ✓ 一致</b> ${h.files.current} 份 · ${snTxt}`; return; }
+    el.innerHTML = `<span class="bad">备份差 ${h.diffs.length} 项</span> · ${snTxt}`;
+  } catch (e) { $('bk').textContent = '备份 读取失败'; }
+}
+
+async function doBackup() {
+  try { const r = await api('/api/backup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: '面板' }) }); toast('已备份 ' + r.files + ' 份 → 快照'); refreshHealth(); }
+  catch (e) { toast(e.message, true); }
+}
+
+async function doRestore() {
+  if (!confirm('用备份覆盖当前？当前这份会先留档到快照里。')) return;
+  try {
+    const r = await api('/api/restore', { method: 'POST' });
+    toast(r.note || ('已从备份续上 ' + r.restored + ' 份'));
+    await loadTree(); if (state.scene) openTab(state.tab); refreshHealth();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openScene(name) {
+  state.scene = name;
+  $('title').textContent = name;
+  await loadTree();
+  await openTab(state.tab);
+}
+
+async function openTab(tab) {
+  state.tab = tab;
+  if (tab === 'graph') {
+    document.querySelectorAll('.tab').forEach(el => el.classList.toggle('active', el.dataset.f === 'graph'));
+    $('editorWrap').style.display = 'none';
+    $('sumWrap').style.display = 'none';
+    $('projWrap').style.display = 'none';
+    $('graphWrap').style.display = 'flex';
+    gBind();
+    if (!GN.nodes.length) await gLoad(); else { const c = gCanvas(); if (c) { c.width = 0; c.height = 0; } }
+    $('st').textContent = '神经元 · 只读，不改任何文件';
+    return;
+  }
+  $('graphWrap').style.display = 'none';
+  const projFile = tab.startsWith('项目记忆/');
+  document.querySelectorAll('.tab').forEach(el => el.classList.toggle('active',
+    el.dataset.f === tab || (tab === 'sum' && el.dataset.s === 'sum') || (projFile && el.dataset.f === 'proj')));
+  const isSum = tab === 'sum', isProj = tab === 'proj';
+  $('editorWrap').style.display = (isSum || isProj) ? 'none' : 'flex';
+  $('sumWrap').style.display = isSum ? 'flex' : 'none';
+  $('projWrap').style.display = isProj ? 'flex' : 'none';
+  if (!state.scene) return;
+  if (isProj) return loadProjects();
+  if (isSum) return loadSummaries();
+  const p = tab.startsWith('_共享/') ? tab : `场景/${state.scene}/${tab}`;
+  const f = await api('/api/file?p=' + encodeURIComponent(p));
+  $('ed').value = f.content;
+  state.dirty = false;
+  updateMeter(f.size);
+  $('st').textContent = '已载入 ' + tab;
+}
+
+function updateMeter(size) {
+  const isProj = state.tab.startsWith('项目记忆/');
+  const lim = isProj ? LIM.__proj : (LIM[state.tab] || 0);
+  if (!lim) { $('mfill').style.width = '0'; $('mtxt').textContent = '—'; $('sizeInfo').textContent = ''; return; }
+  const hard = isProj ? LIM.__projHard : (state.tab === '场景私有记忆.md' ? LIM.__hard : lim);
+  const pct = Math.min(100, size / hard * 100);
+  const color = size > hard ? 'var(--err)' : size > lim ? 'var(--warn)' : 'var(--ok)';
+  $('mfill').style.width = pct + '%';
+  $('mfill').style.background = color;
+  $('mtxt').textContent = `${kb(size)} / ${kb(lim)}` + (size > lim ? '（超建议）' : '');
+  $('sizeInfo').textContent = `上限 ${kb(hard)}`;
+}
+
+async function save(manual) {
+  if (state.tab === 'sum' || state.tab === 'proj' || state.tab === 'graph') return;
+  if (!state.scene && !state.tab.startsWith('_共享/')) return;
+  const p = state.tab.startsWith('_共享/') ? state.tab : `场景/${state.scene}/${state.tab}`;
+  const content = $('ed').value;
+  try {
+    const r = await api('/api/save', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ p, content }) });
+    state.dirty = false;
+    $('st').innerHTML = '<b>已保存</b> ' + new Date().toLocaleTimeString();
+    updateMeter(r.size);
+    loadTree();
+    if (manual) toast('已保存');
+  } catch (e) {
+    $('st').innerHTML = '<span class="bad">' + e.message + '</span>';
+    toast(e.message, true);
+  }
+}
+
+async function loadSummaries() {
+  const d = `场景/${state.scene}/摘要`;
+  const j = await api('/api/list?d=' + encodeURIComponent(d));
+  $('sumList').innerHTML = j.files.length
+    ? j.files.map(f => `<div class="item ${f === state.sumFile ? 'active' : ''}" onclick="openSummary('${f}')">${f.replace('.md', '')}</div>`).join('')
+    : '<div class="empty">还没有摘要<br>写完点右下角存一份</div>';
+  if (!j.files.length) { $('sumEd').value = ''; state.sumFile = null; }
+}
+
+async function openSummary(f) {
+  state.sumFile = f;
+  const p = `场景/${state.scene}/摘要/${f}`;
+  const r = await api('/api/file?p=' + encodeURIComponent(p));
+  $('sumEd').value = r.content;
+  loadSummaries();
+}
+
+async function saveSummary() {
+  if (!state.scene) return;
+  try {
+    const r = await api('/api/summary', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scene: state.scene, content: $('sumEd').value, title: $('sumTitle').value }) });
+    $('sumTitle').value = ''; $('sumEd').value = '';
+    toast('已存：' + r.name);
+    loadSummaries(); loadTree();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function loadProjects() {
+  const j = await api('/api/projects?scene=' + encodeURIComponent(state.scene));
+  $('projList').innerHTML = j.projects.length
+    ? j.projects.map(p => `<div class="item" onclick="openTab('项目记忆/${p.id}.md')">${p.name}<br><small style="color:#7d8590">${kb(p.bytes)} · ${p.status || '—'}</small></div>`).join('')
+    : '<div class="empty">还没有项目<br>右下新建一个</div>';
+}
+
+async function newProject() {
+  const name = $('projName').value.trim();
+  if (!name) return toast('先写项目名', true);
+  try {
+    const r = await api('/api/project', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scene: state.scene, id: name, name }) });
+    toast('已建项目：' + name); $('projName').value = '';
+    await loadProjects(); await openTab(`项目记忆/${name}.md`);
+  } catch (e) { toast(e.message, true); }
+}
+
+
+// ———————————————— 记忆神经元 · 真 3D 轨道相机（只读） ————————————————
+const GN = {
+  nodes: [], edges: [], stats: null, pos: new Map(),
+  cam: { yaw: 0.9, pitch: 0.36, dist: 930, panX: 0, panY: 0 },
+  target: { yaw: 0.9, pitch: 0.36, dist: 930, panX: 0, panY: 0 },
+  vYaw: 0, vPitch: 0,
+  spin: true, labels: true, onlyMem: false, q: '', hover: null, sel: null,
+  drag: null, loop: false
+};
+const DPR = Math.min(2, window.devicePixelRatio || 1);
+const FOCAL = 980;
+const TCOL = { hub: '#58c4ff', scene: '#4ade80', card: '#a78bfa', private: '#a78bfa', dispatch: '#a78bfa', handoff: '#fbbf24', summary: '#38bdf8', project: '#f472b6', shared: '#94a3b8', more: '#475569' };
+const TNAME = { hub: '中枢', scene: '场景', card: '身份卡', private: '私有记忆', handoff: '交接链', dispatch: '派单', summary: '摘要', project: '项目', shared: '共享', more: '折叠' };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// 视角可用 URL 固定：?yaw=2.2&pitch=0.5&dist=900&spin=0
+(function gInitCam() {
+  const qp = new URLSearchParams(location.search);
+  const num = (k, d) => { const v = Number(qp.get(k)); return Number.isFinite(v) && qp.get(k) !== null ? v : d; };
+  GN.target.yaw = GN.cam.yaw = num('yaw', 0.9);
+  GN.target.pitch = GN.cam.pitch = num('pitch', 0.36);
+  GN.target.dist = GN.cam.dist = num('dist', 930);
+  if (qp.get('spin') === '0') { GN.spin = false; setTimeout(() => { const b = $('gspin'); if (b) { b.classList.remove('on'); b.textContent = '自转：关'; } }, 0); }
+})();
+
+function gCanvas() { return $('gcanvas'); }
+
+function gShade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = clamp(Math.round(((n >> 16) & 255) * f), 0, 255);
+  const g = clamp(Math.round(((n >> 8) & 255) * f), 0, 255);
+  const b = clamp(Math.round((n & 255) * f), 0, 255);
+  return `rgb(${r},${g},${b})`;
+}
+
+function gAlpha(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+async function gLoad() {
+  const t = await api('/api/graph');
+  GN.nodes = t.nodes; GN.edges = t.edges; GN.stats = t.stats;
+  gLayout();
+  $('gstat').textContent = `场景 ${t.stats.scenes} · 私有 ${t.stats.priv} · 共享 ${t.stats.shared} · 项目 ${t.stats.projects} · 摘要 ${t.stats.summaries} · 连线 ${t.stats.links}`;
+  const legend = [['中枢', TCOL.hub], ['场景', TCOL.scene], ['私有记忆', TCOL.private], ['交接链', TCOL.handoff], ['摘要', TCOL.summary], ['项目', TCOL.project], ['共享', TCOL.shared]];
+  $('glegend').innerHTML = legend.map(([n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join('')
+    + '<span style="opacity:.55">拖动旋转 · 滚轮缩放 · 右键平移 · 双击聚焦 · 鼠标划过粒子会散开</span>';
+  gBuildParticles();
+  if (!GN.loop) { GN.loop = true; requestAnimationFrame(gTick); }
+}
+
+// ———— 粒子：每个节点一团，边上一串流动点，外面一层星尘 ————
+function gBuildParticles() {
+  GN.parts = []; GN.flows = []; GN.dust = []; GN.byNode = new Map(); GN.hiNode = new Map();
+  const budget = 8200;
+  const perCap = Math.max(14, Math.floor(budget / Math.max(1, GN.nodes.length)));
+
+  GN.nodes.filter(gVisible).forEach(n => {
+    const p = GN.pos.get(n.id); if (!p) return;
+    const base = n.type === 'hub' ? 700 : n.type === 'scene' ? 400 : 180;
+    const count = Math.min(perCap, Math.round(base + Math.sqrt(n.size || 30) * 3));
+    const R = n.type === 'hub' ? 38 : n.type === 'scene' ? 26 : 14;
+    const arr = [], hi = [];
+    for (let i = 0; i < count; i++) {
+      const u = Math.random() * 2 - 1;
+      const th = Math.random() * Math.PI * 2;
+      const shell = Math.random() < 0.3 ? Math.random() * 0.58 : (0.70 + Math.random() * 0.34);
+      const rr = R * shell;
+      const ss = Math.sqrt(1 - u * u);
+      const pt = {
+        ox: p.x + ss * Math.cos(th) * rr,
+        oy: p.y + u * rr * 0.9,
+        oz: p.z + ss * Math.sin(th) * rr,
+        dx: (Math.random() * 2 - 1) * 3.2,
+        dy: (Math.random() * 2 - 1) * 3.2,
+        dz: (Math.random() * 2 - 1) * 3.2,
+        ph: Math.random() * 6.283,
+        sp: 0.45 + Math.random() * 1.2,
+        sz: 1 + Math.random() * 1.5,
+      };
+      (Math.random() < 0.09 ? hi : arr).push(pt);
+    }
+    GN.byNode.set(n.id, arr);
+    GN.hiNode.set(n.id, hi);
+    GN.parts.push({ nid: n.id, count });
+  });
+
+  GN.edges.forEach(([a, b]) => {
+    const A = GN.pos.get(a), B = GN.pos.get(b); if (!A || !B) return;
+    const len = Math.hypot(A.x - B.x, A.y - B.y, A.z - B.z);
+    const cnt = Math.max(4, Math.min(14, Math.round(len / 70)));
+    for (let i = 0; i < cnt; i++) GN.flows.push({ a: A, b: B, t: i / cnt, sp: 0.05 + Math.random() * 0.07 });
+  });
+
+  for (let i = 0; i < 420; i++) {
+    const u = Math.random() * 2 - 1, th = Math.random() * 6.283, rr = 620 + Math.random() * 620;
+    const ss = Math.sqrt(1 - u * u);
+    GN.dust.push({ x: ss * Math.cos(th) * rr, y: u * rr * 0.72, z: ss * Math.sin(th) * rr, sz: 0.5 + Math.random() * 1.1, ph: Math.random() * 6.283 });
+  }
+}
+
+let gFit = { w: 0, h: 0 };
+function gRefit() {
+  const cv = gCanvas(); if (!cv || !GN.nodes.length) return;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  if (!gFit.w) { gFit = { w, h }; return; }
+  if (Math.abs(w - gFit.w) / gFit.w > 0.15 || Math.abs(h - gFit.h) / gFit.h > 0.15) {
+    gFit = { w, h };
+    gLayout(); gBuildParticles();
+  }
+}
+
+function gLayout() {
+  const cv = gCanvas();
+  const S = clamp(Math.min(cv && cv.clientWidth || 1100, cv && cv.clientHeight || 720) / 740, 0.72, 1.5);
+  const P = new Map();
+  const norm = (v) => { const l = Math.hypot(v.x, v.y, v.z) || 1; return { x: v.x / l, y: v.y / l, z: v.z / l }; };
+  const cross = (a, b) => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+  P.set('hub', { x: 0, y: 0, z: 0 });
+
+  const scenes = GN.nodes.filter(n => n.type === 'scene');
+  const R = 316 * S;
+  scenes.forEach((n, i) => {
+    const t = (i + 0.35) / Math.max(1, scenes.length);
+    const ang = t * Math.PI * 2 - Math.PI / 2;
+    const lift = ((i % 3) - 1) * 0.45;
+    P.set(n.id, { x: Math.cos(ang) * R, y: lift * R * 0.4, z: Math.sin(ang) * R });
+  });
+
+  const byScene = {};
+  GN.nodes.filter(n => n.scene && n.type !== 'more').forEach(n => { (byScene[n.scene] = byScene[n.scene] || []).push(n); });
+  Object.entries(byScene).forEach(([sc, arr]) => {
+    const c = P.get('scene:' + sc) || { x: 0, y: 0, z: 0 };
+    const dir = norm(c);
+    const up = Math.abs(dir.y) > 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+    const t1 = norm(cross(up, dir));
+    const t2 = norm(cross(dir, t1));
+    arr.forEach((n, i) => {
+      const k = (i / arr.length) * Math.PI * 2 + 0.4;
+      const out = (78 + (i % 2) * 34) * S;
+      const ring = (96 + (i % 4) * 24) * S;
+      P.set(n.id, {
+        x: c.x + dir.x * out + (t1.x * Math.cos(k) + t2.x * Math.sin(k)) * ring,
+        y: c.y + dir.y * out + (t1.y * Math.cos(k) + t2.y * Math.sin(k)) * ring,
+        z: c.z + dir.z * out + (t1.z * Math.cos(k) + t2.z * Math.sin(k)) * ring,
+      });
+    });
+  });
+
+  const shared = GN.nodes.filter(n => n.type === 'shared');
+  shared.forEach((n, i) => {
+    const k = (i / Math.max(1, shared.length)) * Math.PI * 2 - Math.PI / 3;
+    P.set(n.id, { x: Math.cos(k) * 125 * S, y: (-125 - (i % 2) * 45) * S, z: Math.sin(k) * 125 * S });
+  });
+
+  GN.nodes.filter(n => n.type === 'more').forEach(n => {
+    const c = P.get('scene:' + n.scene) || { x: 0, y: 0, z: 0 };
+    P.set(n.id, { x: c.x * 1.1, y: c.y + 110 * S, z: c.z * 1.1 });
+  });
+  GN.pos = P;
+}
+
+// 世界坐标 → 屏幕：轨道相机（绕 Y 转 yaw，再绕 X 转 pitch），透视除
+function gProj(p, W, H) {
+  const { yaw, pitch, dist, panX, panY } = GN.cam;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const x1 = p.x * cy - p.z * sy;
+  const z1 = p.x * sy + p.z * cy;
+  const y2 = p.y * cp - z1 * sp;
+  const z2 = p.y * sp + z1 * cp;
+  const depth = dist + z2;
+  if (depth < 140) return { vis: false };
+  const k = FOCAL / depth;
+  return { vis: true, X: W / 2 + panX + x1 * k, Y: H / 2 + panY + y2 * k, k, depth };
+}
+
+function gVisible(n) {
+  if (!GN.onlyMem) return true;
+  return ['hub', 'scene', 'card', 'private', 'handoff', 'dispatch', 'summary', 'project'].includes(n.type);
+}
+
+function gMatch(n) {
+  if (!GN.q) return true;
+  const q = GN.q.toLowerCase();
+  return (n.label || '').toLowerCase().includes(q) || (n.path || '').toLowerCase().includes(q);
+}
+
+function gTick() {
+  const cv = gCanvas();
+  if (!cv || $('graphWrap').style.display === 'none') { requestAnimationFrame(gTick); return; }
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * DPR) || cv.height !== Math.round(H * DPR)) {
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  // 惯性 + 自转
+  if (!GN.drag) {
+    if (Math.abs(GN.vYaw) > 0.0002) { GN.target.yaw += GN.vYaw; GN.vYaw *= 0.93; }
+    if (Math.abs(GN.vPitch) > 0.0002) { GN.target.pitch = clamp(GN.target.pitch + GN.vPitch, -1.36, 1.36); GN.vPitch *= 0.93; }
+    if (GN.spin) GN.target.yaw += 0.0021;
+  }
+  // 相机平滑跟随
+  const c = GN.cam, t = GN.target, s = 0.16;
+  c.yaw += (t.yaw - c.yaw) * s;
+  c.pitch += (t.pitch - c.pitch) * s;
+  c.dist += (t.dist - c.dist) * s;
+  c.panX += (t.panX - c.panX) * s;
+  c.panY += (t.panY - c.panY) * s;
+
+  const pts = new Map();
+  GN.nodes.filter(gVisible).forEach(n => {
+    const p = GN.pos.get(n.id);
+    if (!p) return;
+    const q = gProj(p, W, H);
+    if (q.vis) pts.set(n.id, q);
+  });
+
+  GN.frame = (GN.frame || 0) + 1;
+  if (GN.frame % 30 === 0) gRefit();
+  GN.time = (GN.time || 0) + 0.016;
+  const tn = GN.time;
+  const { yaw, pitch, dist, panX, panY } = GN.cam;
+  const cyY = Math.cos(yaw), syY = Math.sin(yaw), cpX = Math.cos(pitch), spX = Math.sin(pitch);
+  const CX = W / 2 + panX, CY = H / 2 + panY;
+  const TMP = { ok: false, X: 0, Y: 0, k: 1, dp: 0 };
+  const pr = (x, y, z) => {
+    const x1 = x * cyY - z * syY, z1 = x * syY + z * cyY;
+    const y2 = y * cpX - z1 * spX, z2 = y * spX + z1 * cpX;
+    const dp = dist + z2;
+    if (dp < 140) { TMP.ok = false; return TMP; }
+    const k = FOCAL / dp;
+    TMP.X = CX + x1 * k; TMP.Y = CY + y2 * k; TMP.k = k; TMP.dp = dp; TMP.ok = true;
+    return TMP;
+  };
+  const fogOf = (dp) => clamp(1.16 - (dp - (dist - 430)) / 950, 0.16, 1);
+
+  // —— 氛围光（两团缓慢游动的星云，鸿蒙那种底色）——
+  {
+    const cx1 = W * (0.30 + 0.05 * Math.sin(tn * 0.11));
+    const cy1 = H * (0.34 + 0.04 * Math.cos(tn * 0.09));
+    const g1 = ctx.createRadialGradient(cx1, cy1, 0, cx1, cy1, Math.max(W, H) * 0.46);
+    g1.addColorStop(0, 'rgba(78,116,220,.16)');
+    g1.addColorStop(0.45, 'rgba(120,90,220,.08)');
+    g1.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 1; ctx.fillStyle = g1; ctx.fillRect(0, 0, W, H);
+
+    const cx2 = W * (0.72 + 0.04 * Math.cos(tn * 0.07));
+    const cy2 = H * (0.62 + 0.05 * Math.sin(tn * 0.13));
+    const g2 = ctx.createRadialGradient(cx2, cy2, 0, cx2, cy2, Math.max(W, H) * 0.4);
+    g2.addColorStop(0, 'rgba(34,180,220,.10)');
+    g2.addColorStop(0.5, 'rgba(90,120,230,.06)');
+    g2.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g2; ctx.fillRect(0, 0, W, H);
+  }
+
+  // —— 星尘背景 ——
+  ctx.fillStyle = '#9dc4ec';
+  ctx.globalAlpha = 0.22;
+  for (const d of GN.dust) {
+    const r = pr(d.x, d.y, d.z);
+    if (!r.ok) continue;
+    const sz = clamp(d.sz * r.k * 1.5, 0.5, 2.6);
+    ctx.fillRect(r.X, r.Y, sz, sz);
+  }
+
+  // —— 连线底纹 ——
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = 'rgba(98,156,214,.17)';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  GN.edges.forEach(([a, b]) => {
+    const A = pts.get(a), B = pts.get(b);
+    if (A && B) { ctx.moveTo(A.X, A.Y); ctx.lineTo(B.X, B.Y); }
+  });
+  ctx.stroke();
+
+  // —— 边上流动的粒子 ——
+  ctx.fillStyle = '#8fd0ff';
+  for (const f of GN.flows) {
+    f.t += f.sp * 0.016;
+    if (f.t > 1) f.t -= 1;
+    const r = pr(
+      f.a.x + (f.b.x - f.a.x) * f.t,
+      f.a.y + (f.b.y - f.a.y) * f.t,
+      f.a.z + (f.b.z - f.a.z) * f.t
+    );
+    if (!r.ok) continue;
+    const sz = clamp(2.4 * r.k * 1.3, 0.9, 3.6);
+    ctx.globalAlpha = fogOf(r.dp) * 0.72;
+    ctx.fillRect(r.X - sz / 2, r.Y - sz / 2, sz, sz);
+  }
+
+  // —— 节点粒子团 ——
+  GN.nodes.filter(gVisible).forEach(n => {
+    const arr = GN.byNode.get(n.id);
+    const P = pts.get(n.id);
+    if (!arr || !P) return;
+    const hot = GN.sel === n.id || GN.hover === n.id;
+    const near = ((GN.q && !gMatch(n)) ? 0.14 : 1) * fogOf(P.depth);
+    ctx.fillStyle = n.over ? '#ef4444' : (TCOL[n.type] || '#8892a6');
+    ctx.globalAlpha = Math.min(1, near * (hot ? 1.25 : 1.02));
+    for (const q of arr) {
+      const d = Math.sin(tn * q.sp + q.ph);
+      const r = pr(q.ox + q.dx * d, q.oy + q.dy * d, q.oz + q.dz * d);
+      if (!r.ok) continue;
+      let X = r.X, Y = r.Y;
+      if (GN.mx > -9000) {
+        const ax = X - GN.mx, ay = Y - GN.my, dd = Math.hypot(ax, ay);
+        if (dd < 120 && dd > 0.5) {
+          const push = (1 - dd / 120) * 18;
+          X += (ax / dd) * push; Y += (ay / dd) * push;
+        }
+      }
+      const sz = clamp(q.sz * r.k * 1.35, 0.6, 3.4);
+      if (sz > 1.8) {
+        ctx.beginPath(); ctx.arc(X, Y, sz / 2, 0, 6.2832); ctx.fill();
+      } else {
+        ctx.fillRect(X - sz / 2, Y - sz / 2, sz, sz);
+      }
+    }
+  });
+
+  // —— 高光粒子（少量白点，像鸿蒙粒子里的亮点）——
+  GN.nodes.filter(gVisible).forEach(n => {
+    const hi = GN.hiNode.get(n.id), P = pts.get(n.id);
+    if (!hi || !hi.length || !P) return;
+    ctx.fillStyle = '#eaf4ff';
+    ctx.globalAlpha = Math.min(1, fogOf(P.depth) * 0.95);
+    for (const q of hi) {
+      const d = Math.sin(tn * q.sp * 1.3 + q.ph);
+      const r = pr(q.ox + q.dx * d * 1.2, q.oy + q.dy * d * 1.2, q.oz + q.dz * d * 1.2);
+      if (!r.ok) continue;
+      const sz = clamp(q.sz * r.k * 1.5, 0.8, 3.2);
+      ctx.beginPath(); ctx.arc(r.X, r.Y, sz / 2, 0, 6.2832); ctx.fill();
+    }
+  });
+
+  // —— 呼吸光环（中枢/场景，鸿蒙那种脉冲）——
+  GN.nodes.filter(gVisible).forEach(n => {
+    if (n.type !== 'hub' && n.type !== 'scene') return;
+    const P = pts.get(n.id); if (!P) return;
+    const cloud = (n.type === 'hub' ? 34 : 22) * P.k;
+    const puls = (tn * 0.75 + (n.id.length % 7)) % 1;
+    const rr = cloud * (1.0 + puls * 0.85);
+    const col = n.over ? '#ff5b6e' : (TCOL[n.type] || '#8892a6');
+    ctx.globalAlpha = (1 - puls) * 0.22 * fogOf(P.depth);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.arc(P.X, P.Y, rr, 0, 6.2832); ctx.stroke();
+  });
+
+  // —— 核心亮点 + 标签 ——
+  const used = [];
+  const isBig = (n) => n.type === 'hub' || n.type === 'scene';
+  const list = GN.nodes.filter(gVisible).filter(n => pts.has(n.id)).map(n => ({ n, p: pts.get(n.id) }))
+    .sort((a, b) => (isBig(b.n) - isBig(a.n)) || (b.p.depth - a.p.depth));
+  list.forEach(({ n, p }) => {
+    const col = n.over ? '#ef4444' : (TCOL[n.type] || '#8892a6');
+    const hot = GN.sel === n.id || GN.hover === n.id;
+    const big = n.type === 'hub' || n.type === 'scene';
+    const fog = fogOf(p.depth);
+    const cloud = (n.type === 'hub' ? 38 : n.type === 'scene' ? 26 : 14) * p.k;
+    const rc = clamp((n.type === 'hub' ? 6 : n.type === 'scene' ? 4.4 : 2.4) * p.k, 1.1, 9);
+
+    // 粒子球外发光（常态微弱，命中/选中增强）
+    const gr = cloud * (hot || n.over ? 2.6 : 1.9);
+    if (gr > 3) {
+      const glow = ctx.createRadialGradient(p.X, p.Y, 0, p.X, p.Y, gr);
+      glow.addColorStop(0, n.over ? 'rgba(239,68,68,.30)' : gAlpha(col, hot ? 0.22 : 0.12));
+      glow.addColorStop(0.55, n.over ? 'rgba(239,68,68,.10)' : gAlpha(col, hot ? 0.08 : 0.04));
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(p.X, p.Y, gr, 0, 7); ctx.fill();
+    }
+
+    if (hot || n.over) {
+      const g = ctx.createRadialGradient(p.X, p.Y, 0, p.X, p.Y, rc * 1.4);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.5, col);
+      g.addColorStop(1, gAlpha(col, 0));
+      ctx.globalAlpha = fog;
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(p.X, p.Y, rc * 1.4, 0, 7); ctx.fill();
+    }
+
+    const showLabel = GN.labels && (big || hot || cloud > 9);
+    if (showLabel) {
+      const fs = clamp(11 * p.k / 0.78, 9.5, 15) * (big ? 1.12 : 1);
+      ctx.font = `${big ? '600 ' : ''}${fs.toFixed(1)}px system-ui,"Microsoft YaHei",sans-serif`;
+      const w = ctx.measureText(n.label).width;
+      const box = { x: p.X - w / 2 - 5, y: p.Y - cloud - 15 - fs, w: w + 10, h: fs * 1.35 };
+      const clash = used.some(u => !(box.x + box.w < u.x || u.x + u.w < box.x || box.y + box.h < u.y || u.y + u.h < box.y));
+      if (!clash || hot || big) {
+        used.push(box);
+        ctx.globalAlpha = (GN.q && !gMatch(n)) ? 0.12 : fog;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = hot ? '#ffffff' : (big ? '#dce8f7' : '#95a3b8');
+        ctx.shadowColor = 'rgba(0,0,0,.9)';
+        ctx.shadowBlur = 7;
+        ctx.fillText(n.label, p.X, p.Y - cloud - 8);
+        ctx.shadowBlur = 0;
+      }
+    }
+    ctx.globalAlpha = 1;
+    n._pt = p;
+    n._r = rc;
+  });
+  requestAnimationFrame(gTick);
+}
+
+function gHit(mx, my) {
+  let best = null, bd = 1e9;
+  GN.nodes.filter(gVisible).forEach(n => {
+    const p = n._pt; if (!p) return;
+    const d = Math.hypot(p.X - mx, p.Y - my);
+    const r = Math.max(13, (n._r || 6) + 5);
+    if (d < r && d < bd) { bd = d; best = n; }
+  });
+  return best;
+}
+
+function gBind() {
+  const cv = gCanvas();
+  if (!cv || cv._bound) return;
+  cv._bound = true;
+
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+  cv.addEventListener('pointerdown', e => {
+    cv.setPointerCapture(e.pointerId);
+    GN.drag = {
+      x: e.clientX, y: e.clientY,
+      yaw: GN.target.yaw, pitch: GN.target.pitch,
+      panX: GN.target.panX, panY: GN.target.panY,
+      pan: e.button === 2 || e.button === 1 || e.shiftKey,
+      moved: 0, lastX: e.clientX, lastY: e.clientY, t: performance.now()
+    };
+    GN.vYaw = 0; GN.vPitch = 0;
+  });
+
+  cv.addEventListener('pointermove', e => {
+    const rect = cv.getBoundingClientRect();
+    if (GN.drag && e.buttons) {
+      const dx = e.clientX - GN.drag.x, dy = e.clientY - GN.drag.y;
+      GN.drag.moved += Math.abs(dx) + Math.abs(dy);
+      if (GN.drag.pan) {
+        GN.target.panX = GN.drag.panX + dx;
+        GN.target.panY = GN.drag.panY + dy;
+      } else {
+        GN.target.yaw = GN.drag.yaw + dx * 0.007;
+        GN.target.pitch = clamp(GN.drag.pitch + dy * 0.007, -1.36, 1.36);
+        const now = performance.now();
+        const dt = Math.max(8, now - GN.drag.t);
+        GN.vYaw = clamp((e.clientX - GN.drag.lastX) * 0.007 / dt * 16, -0.09, 0.09);
+        GN.vPitch = clamp((e.clientY - GN.drag.lastY) * 0.007 / dt * 16, -0.09, 0.09);
+        GN.drag.lastX = e.clientX; GN.drag.lastY = e.clientY; GN.drag.t = now;
+      }
+    } else {
+      const h = gHit(e.clientX - rect.left, e.clientY - rect.top);
+      GN.hover = h ? h.id : null;
+      cv.style.cursor = h ? 'pointer' : 'grab';
+    }
+  });
+
+  cv.addEventListener('pointerup', e => {
+    const rect = cv.getBoundingClientRect();
+    const moved = GN.drag ? GN.drag.moved : 0;
+    const wasPan = GN.drag ? GN.drag.pan : false;
+    GN.drag = null;
+    if (moved < 6 && !wasPan) {
+      gSelect(gHit(e.clientX - rect.left, e.clientY - rect.top));
+    }
+  });
+
+  cv.addEventListener('mousemove', e => {
+    const r = cv.getBoundingClientRect();
+    GN.mx = e.clientX - r.left;
+    GN.my = e.clientY - r.top;
+  });
+  cv.addEventListener('mouseleave', () => { GN.mx = -9999; GN.my = -9999; });
+
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    GN.target.dist = clamp(GN.target.dist * (e.deltaY > 0 ? 1.11 : 0.9), 520, 3200);
+  }, { passive: false });
+
+  cv.addEventListener('dblclick', e => {
+    const rect = cv.getBoundingClientRect();
+    const h = gHit(e.clientX - rect.left, e.clientY - rect.top);
+    if (h && h._pt) {
+      const cvw = cv.clientWidth, cvh = cv.clientHeight;
+      GN.target.dist = Math.max(680, GN.target.dist * 0.72);
+      GN.target.panX = (cvw / 2 - h._pt.X) + GN.target.panX;
+      GN.target.panY = (cvh / 2 - h._pt.Y) + GN.target.panY;
+      GN.spin = false; $('gspin').classList.remove('on'); $('gspin').textContent = '自转：关';
+      gSelect(h);
+    } else {
+      gReset();
+    }
+  });
+
+  window.addEventListener('resize', () => { const c = gCanvas(); if (c) { c.width = 0; c.height = 0; } });
+}
+
+function gSelect(n) {
+  GN.sel = n ? n.id : null;
+  const box = $('ginfo');
+  if (!n) { box.style.display = 'none'; return; }
+  const b = (x) => x < 1024 ? x + ' B' : (x / 1024).toFixed(1) + ' KB';
+  box.style.display = 'block';
+  box.innerHTML = `<b>${n.label}</b><br>
+    <span class="k">类型</span> ${TNAME[n.type] || n.type}${n.over ? ' <span style="color:#ef4444">· 超阈值</span>' : ''}<br>
+    <span class="k">大小</span> ${n.size ? b(n.size) : '—'}<br>
+    ${n.scene ? `<span class="k">所属场景</span> ${n.scene}<br>` : ''}
+    <span class="k">路径</span> ${n.path || '—'}
+    ${n.open && n.scene ? `<button onclick="gOpen('${n.scene}','${n.open}')">在面板打开</button>` : ''}
+    ${n.type === 'shared' ? `<button onclick="gOpen('', '_共享/${n.label}')">在面板打开</button>` : ''}
+    <button style="background:#1b2534;color:#9fb0c6" onclick="gFocus('${n.id}')">聚焦到这个点</button>`;
+}
+
+function gFocus(id) {
+  const n = GN.nodes.find(x => x.id === id);
+  if (!n || !n._pt) return;
+  const cv = gCanvas();
+  GN.target.dist = Math.max(680, GN.target.dist * 0.75);
+  GN.target.panX += cv.clientWidth / 2 - n._pt.X;
+  GN.target.panY += cv.clientHeight / 2 - n._pt.Y;
+}
+
+async function gOpen(scene, file) {
+  if (scene) { if (state.scene !== scene) await openScene(scene); await openTab(file); }
+  else { await openTab('_共享/' + file.split('/').pop()); }
+  $('ginfo').style.display = 'none';
+}
+
+function gSearch(v) { GN.q = (v || '').trim(); }
+function gToggleSpin() { GN.spin = !GN.spin; $('gspin').classList.toggle('on', GN.spin); $('gspin').textContent = '自转：' + (GN.spin ? '开' : '关'); }
+function gReset() { GN.target = { yaw: 0.9, pitch: 0.36, dist: 930, panX: 0, panY: 0 }; GN.vYaw = 0; GN.vPitch = 0; GN.spin = true; $('gspin').classList.add('on'); $('gspin').textContent = '自转：开'; }
+function gToggleOnly() { GN.onlyMem = !GN.onlyMem; $('gonly').classList.toggle('on', GN.onlyMem); }
+function gToggleLabels() { GN.labels = !GN.labels; $('glab').classList.toggle('on', GN.labels); $('glab').textContent = '标签：' + (GN.labels ? '自动' : '关'); }
+
+async function newScene() {
+  const name = $('newName').value.trim();
+  if (!name) return toast('先写场景名', true);
+  try { await api('/api/scene', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }); $('newName').value = ''; await loadTree(); await openScene(name); }
+  catch (e) { toast(e.message, true); }
+}
+
+async function doHandoff() {
+  if (!state.scene) return;
+  if (!confirm('把当前交接归档，并开一份空白交接？')) return;
+  try { const r = await api('/api/handoff', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scene: state.scene }) }); toast('已归档，新交接已开'); if (state.tab === '当前交接.md') openTab(state.tab); loadTree(); }
+  catch (e) { toast(e.message, true); }
+}
+
+document.querySelectorAll('.tab').forEach(el => el.onclick = () => openTab(el.dataset.f || 'sum'));
+$('ed').addEventListener('input', () => { state.dirty = true; updateMeter(new Blob([$('ed').value]).size); $('st').textContent = '未保存…'; clearTimeout(window._t); window._t = setTimeout(() => save(false), 1200); });
+$('sumEd').addEventListener('input', () => { clearTimeout(window._t2); window._t2 = setTimeout(() => {}, 1200); });
+document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); state.tab === 'sum' ? saveSummary() : save(true); } });
+window.addEventListener('beforeunload', e => { if (state.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+loadTree().then(() => { if (location.hash === '#graph') openTab('graph'); });
+refreshHealth();
+</script>
+</body>
+</html>
