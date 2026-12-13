@@ -62,6 +62,39 @@ if (Test-Path -LiteralPath $memDir) {
   }
 }
 
+# ── 清 profile 里的登记（v1.7.6 起是 bundle 形态） ──
+$profRoot = Join-Path $env:USERPROFILE '.dsh\profiles'
+if (Test-Path -LiteralPath $profRoot) {
+  Get-ChildItem $profRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+    $pf = Join-Path $_.FullName 'package.json'
+    $pk = Join-Path $_.FullName 'cordis.patch.yml'
+    if (Test-Path -LiteralPath $pf) {
+      try {
+        $obj = Get-Content $pf -Raw -Encoding utf8 | ConvertFrom-Json
+        if ($obj.dsh -and $obj.dsh.profile -and $obj.dsh.profile.bundles) {
+          $b = @($obj.dsh.profile.bundles) | Where-Object { $_ -ne 'dsh-plugin-scene-memory' }
+          $obj.dsh.profile.bundles = @($b)
+          $obj | ConvertTo-Json -Depth 30 | Set-Content -Path $pf -Encoding utf8
+          Say "✓ 已从 $($_.Name) 的 bundle 列表移除" Green
+        }
+      } catch { Say "! $($_.Name) 的 package.json 没解析成功，手动看一眼" Yellow }
+    }
+    if (Test-Path -LiteralPath $pk) {
+      $t = Get-Content $pk -Raw -Encoding utf8
+      if ($t -match 'id:\s*scene-memory') {
+        $t2 = [regex]::Replace($t, '(?m)^- insert:\s*\r?\n?\s+- id:\s*scene-memory\s*\r?\n\s+name:\s*"?dsh-plugin-scene-memory"?\s*\r?\n\s+config:\s*\{\}\s*\r?\n?', '')
+        [System.IO.File]::WriteAllText($pk, $t2, (New-Object System.Text.UTF8Encoding $false))
+        Say "✓ 已清掉 $($_.Name) 里的旧 insert 条目" Green
+      }
+    }
+    $nm = Join-Path $_.FullName 'node_modules\dsh-plugin-scene-memory'
+    if (Test-Path -LiteralPath $nm) {
+      Remove-Item -LiteralPath $nm -Recurse -Force -ErrorAction SilentlyContinue
+      Say "✓ 已删 node_modules 里的包副本" Green
+    }
+  }
+}
+
 # ── 删 ──
 Remove-Item -LiteralPath $dest -Recurse -Force
 Say "✓ 已卸载插件目录" Green

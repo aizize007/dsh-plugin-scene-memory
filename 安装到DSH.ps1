@@ -3,7 +3,7 @@
 # 这一版按 DSH 真实的插件机制来装，不再假设「有个 plugins 目录、丢进去就行」：
 #   1) 插件源码放到 ~/.dsh/plugins/scene-memory
 #   2) 在 profile 里用 DSH 自带的 pnpm 把它登记成 file: 依赖
-#   3) 在 cordis.patch.yml 里用 insert 方式挂一条（直接写 - id: 会报 entry not found）
+#   3) 把包名登记进 profile/package.json 的 dsh.profile.bundles（v1.7.6 起的 bundle 形态）
 #   4) 重启 DSH 才会真正加载
 #
 # 用法：双击「一键安装.cmd」，或 .\安装到DSH.ps1
@@ -130,12 +130,17 @@ if (-not (Test-Path -LiteralPath $profPkg)) { Bad "缺少 package.json：$profPk
 if ($Check) {
   Say ""
   Say "只检查不改动 —— 当前状态：" Cyan
-  $already = (Get-Content $patchFile -Raw -Encoding utf8) -match 'id:\s*scene-memory'
-  Info ("patch 条目：" + $(if ($already) { "已存在" } else { "未写入" }))
   $pkgObj = Get-Content $profPkg -Raw -Encoding utf8 | ConvertFrom-Json
+  $bundleList = @()
+  if ($pkgObj.dsh -and $pkgObj.dsh.profile -and $pkgObj.dsh.profile.bundles) { $bundleList = @($pkgObj.dsh.profile.bundles) }
+  Info ("bundle 登记：" + $(if ($bundleList -contains 'dsh-plugin-scene-memory') { "已在（官方形态）" } else { "未登记" }))
+  $patchTxt = Get-Content $patchFile -Raw -Encoding utf8
+  Info ("旧 insert 残留：" + $(if ($patchTxt -match 'id:\s*scene-memory') { "有（建议重装一次清掉）" } else { "无" }))
   $dep = $pkgObj.dependencies.'dsh-plugin-scene-memory'
   Info ("依赖声明：" + $(if ($dep) { $dep } else { "无" }))
-  Info ("node_modules 实体：" + $(if (Test-Path (Join-Path $profDir 'node_modules\dsh-plugin-scene-memory')) { "在" } else { "不在" }))
+  $nm = Join-Path $profDir 'node_modules\dsh-plugin-scene-memory'
+  Info ("node_modules 实体：" + $(if (Test-Path $nm) { "在" } else { "不在" }))
+  Info ("bundle 层文件：" + $(if (Test-Path (Join-Path $nm 'cordis.patch.yml')) { "在" } else { "缺（会导致静默不加载）" }))
   Say ""
   exit 0
 }
@@ -200,21 +205,47 @@ if (-not (Test-Path (Join-Path $linked 'package.json'))) {
 }
 Ok "包已接入 profile 的 node_modules"
 
-# ── 5. 写 cordis.patch.yml（必须是 insert 形态） ───────────────
+# ── 5. 注册成 profile bundle（DSH 官方插件形态） ──────────────
+# v1.7.6 起不再往 cordis.patch.yml 里手写 insert，而是把自己声明成 profile bundle：
+#   profile/package.json 的 dsh.profile.bundles 里加上本包名，
+#   本包根目录的 cordis.patch.yml 由 DSH 自动当成一层 patch 叠加。
+# 这样插件管理器能认出它，用户也能在插件列表里看到、启停、卸载。
+$pkgObj = Get-Content $profPkg -Raw -Encoding utf8 | ConvertFrom-Json
+if (-not $pkgObj.dsh) {
+  $pkgObj | Add-Member -NotePropertyName dsh -NotePropertyValue ([pscustomobject]@{})
+}
+if (-not $pkgObj.dsh.profile) {
+  $pkgObj.dsh | Add-Member -NotePropertyName profile -NotePropertyValue ([pscustomobject]@{})
+}
+$bundles = @()
+if ($pkgObj.dsh.profile.bundles) { $bundles = @($pkgObj.dsh.profile.bundles) }
+
+if ($bundles -contains 'dsh-plugin-scene-memory') {
+  Info "已经是 profile bundle，跳过"
+} else {
+  Copy-Item $profPkg "$profPkg.bak" -Force
+  $bundles += 'dsh-plugin-scene-memory'
+  $pkgObj.dsh.profile | Add-Member -NotePropertyName bundles -NotePropertyValue $bundles -Force
+  $pkgObj | ConvertTo-Json -Depth 30 | Set-Content -Path $profPkg -Encoding utf8
+  Ok "已登记为 profile bundle"
+}
+
+# 清掉 1.7.5 及更早版本手写的 insert，避免同一个插件被加载两遍
 $patchTxt = Get-Content $patchFile -Raw -Encoding utf8
 if ($patchTxt -match 'id:\s*scene-memory') {
-  Info "patch 里已经有 scene-memory 条目，跳过（不重复写）"
-} else {
-  Copy-Item $patchFile "$patchFile.bak" -Force
-  if (-not $patchTxt.EndsWith("`n")) { $patchTxt += "`n" }
-  $patchTxt += @'
-- insert:
-    - id: scene-memory
-      name: "dsh-plugin-scene-memory"
-      config: {}
-'@
-  [System.IO.File]::WriteAllText($patchFile, $patchTxt, (New-Object System.Text.UTF8Encoding $false))
-  Ok "已写入 cordis.patch.yml（insert 形态）"
+  Copy-Item $patchFile "$patchFile.bak-clean" -Force
+  $cleaned = [regex]::Replace(
+    $patchTxt,
+    '(?m)^- insert:\s*\r?\n?\s+- id:\s*scene-memory\s*\r?\n\s+name:\s*"?dsh-plugin-scene-memory"?\s*\r?\n\s+config:\s*\{\}\s*\r?\n?',
+    '')
+  [System.IO.File]::WriteAllText($patchFile, $cleaned, (New-Object System.Text.UTF8Encoding $false))
+  Ok "已移除旧的手写 insert 条目"
+}
+
+# bundle 层文件必须真的在 node_modules 里（pnpm 复用旧目录时不会补新增文件）
+if (-not (Test-Path (Join-Path $linked 'cordis.patch.yml'))) {
+  Copy-Item (Join-Path $dest 'cordis.patch.yml') $linked -Force
+  Ok "已把 bundle 层补进 node_modules"
 }
 
 # ── 6. 初始化记忆 + 自检 ──────────────────────────────────────
@@ -243,6 +274,7 @@ Say "  · 对着 DSH 说一句「用 memory_check 体检一下」，能看到 10
 Say ""
 Say "如果重启后没反应，按这个顺序查：" Cyan
 Say "  1) 端口 7788 有没有在监听：netstat -ano | findstr 7788"
-Say "  2) patch 条目是不是写成了 - id: 形态（必须是 - insert: 下挂，写错不报错、静默不加载）"
-Say "  3) 插件日志里有没有 1 entry did not activate（说明 inject 少了东西）"
+Say "  2) profile\package.json 的 dsh.profile.bundles 里有没有 dsh-plugin-scene-memory"
+Say "  3) node_modules\dsh-plugin-scene-memory\cordis.patch.yml 在不在（缺了会静默不加载）"
+Say "  4) 插件日志里有没有 1 entry did not activate（说明 inject 少了东西）"
 Say ""

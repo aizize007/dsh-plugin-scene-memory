@@ -34,6 +34,22 @@ AI 的上下文窗口是有限的，而人干一件事往往要跨很多轮、�
 
 支持沉浸模式（顶栏按钮 / 工具条 ⛶ / 快捷键 `F`，`Esc` 退出，鼠标静止 3.4 秒自动淡出控件），也可以直接开 `http://127.0.0.1:7788/?imm=1`。
 
+## 环境要求
+
+| 项目 | 要求 | 说明 |
+| --- | --- | --- |
+| DeepSeek Harness | 0.3.x（支持 `dsh.profile.bundles`） | 更老的版本请用 1.7.5 及以前的手写 patch 方式 |
+| Node | ≥ 18 | DSH 自带的 24.x 就够 |
+| 模型上下文 | **≥ 32K，推荐 64K+** | 10 个工具的描述 + 每轮注入约占 1 万 token，8K 窗口会直接报 `CONTEXT_WINDOW_EXCEEDED` |
+
+**模型怎么选：**
+
+| 模型 | 结论 | 说明 |
+| --- | --- | --- |
+| 云端 API（DeepSeek 官方等） | 推荐 | 工具调用准、窗口大，体验最好 |
+| 本地 7B~9B | 可用 | 要把上下文窗口配到 32K 以上，否则工具定义就把窗口吃满 |
+| 本地 ≤3B | 不推荐 | 工具选择准确率低，常见现象是调错工具、或绕去调 `plugin_manager` 查插件列表 |
+
 ## 安装
 
 ### 方式一：DSH 应用内添加（推荐）
@@ -48,7 +64,7 @@ C:\Users\你\.dsh\plugins\scene-memory                     # 从本地目录装
 
 ### 方式二：命令行装（等价的底层操作）
 
-DSH 的插件清单是 Cordis 的**补丁层**，装一个插件要做两件事：
+装一个 bundle 要做两件事：
 
 ```powershell
 # 1) 把包放进 profile 的依赖里（DSH 自带 pnpm，路径按你的安装位置调整）
@@ -57,22 +73,32 @@ cd $env:USERPROFILE\.dsh\profiles\desktop
   "D:\...\dependencies\pnpm\bin\pnpm.cjs" add "file:C:\Users\你\.dsh\plugins\scene-memory"
 ```
 
-```yaml
-# 2) 在 cordis.patch.yml 末尾追加（注意是 insert，不是直接写 - id:）
-- insert:
-    - id: scene-memory
-      name: "dsh-plugin-scene-memory"
-      config: {}
+```jsonc
+// 2) profile/package.json 里，把包名加进 dsh.profile.bundles
+"dsh": {
+  "profile": {
+    "bundles": [
+      "@deepseek-ai/dsh-base",
+      "@deepseek-ai/dsh-web-app",
+      "@deepseek-ai/dsh-desktop-host",
+      "dsh-plugin-scene-memory"   // ← 加这一行
+    ]
+  }
+}
 ```
 
-> ⚠️ 这里有个坑：`cordis.patch.yml` 是**补丁**，不是清单。
-> 直接写 `- id: scene-memory` 会被判成"要找的条目不存在"（`patch: entry "scene-memory" not found`），
-> 必须写在 `insert:` 下面才是"新增"。这个是实测出来的，写错了插件不会报错，只是**静默不加载**。
+v1.7.6 起本包自带 `cordis.patch.yml`，并在 `package.json` 里声明了 `dsh.bundle.patch`，
+DSH 会自动把它当成一层 patch 叠加，**不再需要**往 profile 的 `cordis.patch.yml` 里手写 `- insert:`。
 
-改完重启 DSH。验证是否成功：
+> 两个实测踩过的坑，写这儿省你时间：
+> 1. `node_modules\dsh-plugin-scene-memory\cordis.patch.yml` 必须真的存在。pnpm 复用旧目录时不补新增文件，缺了 DSH 只打一行 `skipping profile bundle`，插件静默不加载。
+> 2. 从 1.7.5 及更早版本升上来时，旧版在 profile 的 `cordis.patch.yml` 里写过 `- insert:` 条目，要删掉，否则同一个插件加载两遍、注入的交接文本会重复一份。
+
+改完重启 DSH。验证：
 
 ```powershell
 Get-NetTCPConnection -LocalPort 7788 -State Listen   # 面板端口起来了 = 插件 apply 跑过了
+Invoke-RestMethod http://127.0.0.1:7788/api/health   # 有返回 = 面板正常
 ```
 
 ### 方式三：Windows 一键脚本
@@ -81,7 +107,7 @@ Get-NetTCPConnection -LocalPort 7788 -State Listen   # 面板端口起来了 = �
 .\一键安装.cmd
 ```
 
-脚本会把插件拷到 `~\.dsh\plugins\scene-memory`、初始化记忆、盖章示例交接。卸载用 `一键卸载.cmd`（会问你要不要保留记忆到文档目录）。
+脚本会把插件拷到 `~\.dsh\plugins\scene-memory`、用 DSH 自带 pnpm 登记、写进 bundle 列表、清掉旧的 insert 残留、初始化记忆并盖章示例交接。卸载用 `一键卸载.cmd`（会问要不要留记忆到文档目录，并把 bundle 登记一起清干净）。
 
 ## 装完能干什么
 

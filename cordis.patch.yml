@@ -1,0 +1,7 @@
+# 场景记忆插件 —— DSH bundle 层
+# DSH 通过 package.json 的 dsh.bundle.patch 字段找到本文件，把它作为一层 patch 叠加到 profile 上。
+# 这里的条目等价于用户手工在 cordis.patch.yml 里写的 - insert: 段落，但由包自己携带，可被插件管理器识别。
+- insert:
+    - id: scene-memory
+      name: "dsh-plugin-scene-memory"
+      config: {}
