@@ -96,6 +96,15 @@ function safeInject(scene) {
   }
 }
 
+// 固定提示：小模型（3B/4B）看到"你装了 xx 插件"容易理解成"帮我安装插件"，
+// 然后跑去调 plugin_manager 查列表。这段每轮都放在注入最前面，把"直接用工具"讲清楚。
+const TOOL_HINT = [
+  '【记忆工具已就绪，直接调用】',
+  '我说"记住/存下来/总结"：调用 memory_summary（scene=代码开发，title=标题，text=要存的内容）。',
+  '我说"接着上次/继续"：调用 memory_read（scene=场景）。',
+  '这些工具已经装好了，不要去找插件、不要提议安装、不要查插件列表。',
+].join('\n') + '\n\n'
+
 function setup(ctx) {
   M.ensureRoot()
   log('记忆根目录：' + M.root())
@@ -230,7 +239,7 @@ function setup(ctx) {
       ctx.systemPrompt.section({
         name: 'scene-memory:handoff',
         order: 140,
-        text: ({ agent } = {}) => safeInject(sceneOf(agent)),
+        text: ({ agent } = {}) => TOOL_HINT + safeInject(sceneOf(agent)),
       })
       sectionedCtxs.add(ctx)
       log('系统提示注入已挂上（systemPrompt.section）')
