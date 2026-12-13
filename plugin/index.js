@@ -175,7 +175,11 @@ function setup(ctx) {
       log('检测到缺失，正在从备份续上：' + fix.map(f => f.scene + '/' + f.file).join(', '))
       M.restore()
     }
-    if (!h.backupExists) { M.mirror(); log('已建立备份目录：' + M.backupRoot()) }
+    // 目录在但里面是空的，也要补一次镜像（不能只看目录存在）
+    if (!h.backupExists || (h.files && h.files.backup === 0)) {
+      M.mirror()
+      log('已建立备份镜像：' + M.backupRoot())
+    }
   } catch (e) { warn('自检失败：' + e.message) }
 
   // 定时自动备份
