@@ -47,7 +47,7 @@ AI 的上下文窗口是有限的，而人干一件事往往要跨很多轮、�
 
 | 模型 | 结论 | 说明 |
 | --- | --- | --- |
-| 云端 API（DeepSeek 官方等） | 推荐 | 工具调用准、窗口大，体验最好 |
+| 云端 API（DeepSeek 官方等） | 推荐 | 工具调用准、窗口大，体验最好；每轮自动总结也走云端自己的通道，1.9.1 实测可正常写摘要 |
 | 本地 7B~9B | 可用 | 要把上下文窗口配到 32K 以上，否则工具定义就把窗口吃满 |
 | 本地 ≤3B | 不推荐 | 工具选择准确率低，常见现象是调错工具、或绕去调 `plugin_manager` 查插件列表 |
 
@@ -169,7 +169,7 @@ Invoke-RestMethod http://127.0.0.1:7788/api/health   # 有返回 = 面板正常
 
 | 你的环境 | 每轮总结走哪条路 | 要配什么 |
 | --- | --- | --- |
-| 云端 API（DeepSeek / OpenAI / 通义 / Kimi / Gemini…） | 直接用 DSH 自己的模型通道，一个本地端口都不碰 | 什么都不用配 |
+| 云端 API（DeepSeek / OpenAI / 通义 / Kimi / Gemini…） | 直接用 DSH 自己的模型通道，一个本地端口都不碰（1.9.1 起已实测云端能正常写摘要） | 什么都不用配 |
 | 本地 ollama，默认端口 | ollama 原生 `/api/chat` + `think:false` | 什么都不用配 |
 | 本地 ollama，换了端口或在另一台机器 | 同上 | `SCENE_MEMORY_OLLAMA=http://主机:端口`，或设 ollama 自己的 `OLLAMA_HOST` |
 | LM Studio / vLLM / llama.cpp | 走 DSH 自己的模型通道（它们不做长思考，正文正常） | 什么都不用配 |
@@ -177,6 +177,18 @@ Invoke-RestMethod http://127.0.0.1:7788/api/health   # 有返回 = 面板正常
 
 探不通的端点会记住，五分钟内不再重试，不会每轮都干等一次超时。云端用户设 `SCENE_MEMORY_OLLAMA=off`
 可以彻底关掉这条本地快路。
+
+### 云端实测结论（1.9.1）
+
+真机跑过 DeepSeek-V4.1-Flash（DSH 里的「DeepSeek 账号」通道，推理强度 High）：连发 3 轮，每轮都在
+`摘要/自动-<日期>.md` 落下带时间戳的段落，要点写进 `摘要/最近.md`，`_审计/写入日志.jsonl` 同步记一笔。
+
+过程中踩到一个只有云端才会遇的坑：DSH 的 `prepared.stream()` 会逐字段核对 `prepareCall()` 归一化后的
+config（界面选了 High 档就多一个 `reasoningEffort`），少传一个字段直接报
+`prepared LLM call config changed before adapter dispatch`，整轮总结作废、退回原文。
+1.9.1 已改成原样回传 `prepared.config`，并加了"判废后重试一次"的兜底。
+
+排错开关：`SCENE_MEMORY_DEBUG=1` 会把每步写进插件目录的 `debug.log`（桌面版 Electron 抓不到 console 输出）。
 
 **一句实话**：总结质量等于聊天质量。模型自己答歪了（把小模型常见的"技能列表"读成任务），总结出来的必然也是歪的。
 所以插件会过滤两种"假总结"——反问你"请提供…"、或者通篇只有一个问句——判废后退回原文并标注，不让它污染记忆。

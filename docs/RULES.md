@@ -57,6 +57,11 @@
   本地快路按候选端点找，**不假定只有 11434**：`SCENE_MEMORY_SUMMARY_URL` → `SCENE_MEMORY_OLLAMA` → `OLLAMA_HOST` → `http://127.0.0.1:11434`，探通一个就记住（`localSummary()` / `postOllamaChat()`）。
   走的是 ollama 原生 `/api/chat` 带 `think:false`——思考型模型只有这条路关得掉思考（实测 4B 在兼容接口上 16~75 秒、正文全空；原生接口 1.4 秒出可用要点）。
 - **只有本地后端才探**：provider 名里带 ollama / lmstudio / local / llama / vllm，或者用户显式配了端点，才试本地；云端用户（openai、deepseek、gemini…）一次都不探，直接走 `ctx.llm`。落在 `shouldTryLocal()`。
+- **云端走 `ctx.llm` 必须原样回传 `prepared.config`**（1.9.1 修的坑，云端用户必踩）：`prepareCall(cfg)` 返回的是**归一化后**的 config，会补上界面里选的档位（比如推理强度 High 带来的 `reasoningEffort`）；`prepared.stream(options)` 在分发前用 `callConfigEquals` 逐字段比对 `provider / model / reasoningEffort / temperature / maxTokens / stop`，少任何一个字段就抛
+  `INVALID_PREPARED_CALL: prepared LLM call config changed before adapter dispatch`，整轮总结直接失败、只能退回原文。
+  正确写法：`const held = prepared.config ?? cfg;` 再 `prepared.stream({ ...held, system, messages, signal })`。另外**一个 `prepared` 只能 dispatch 一次**（第二次抛 `a prepared LLM call can only be dispatched once`），要重试必须重新 `prepareCall()`。
+  以前这条一直被本地 ollama 快路掩盖：本地用户根本走不到 `ctx.llm`，所以从没暴露；只有云端（DeepSeek / 千问 / OpenAI 这类没有本地端点的用户）才会撞上。
+- **"无"不是结论**：`SUMMARY_SYS` 里写明"这轮只是问答、没有动手操作，也要把问答说清楚的结论写成要点"，只有纯问候（你好/收到/谢谢）、纯报错、空白时才允许输出"无"。第一次结果被判废（回"无"、反问、空）时，在时间预算内用更硬的指令**再试一次**；仍判废才退回原文。落在 `summarizeTurn()` 的 `runOnce()`。
 - **探不通要记住，但不能记错**：连不上、超时记 5 分钟，五分内不再试；**返回 404 只说明没这个模型、端点还活着**，不算死——用户 `ollama pull` 完立刻就能用。落在 `localSummary()` 的 `sawServer`。
 - 位置：`场景/<场景>/摘要/自动-<YYYY-MM-DD>.md`。一天一份、只追加不覆盖；单份到 180 KB 时自动换成 `自动-<日期>-2.md`、`-3.md`，最多 9 份。走 `autoRecord()`。
 - 一段长这样：`## HH:MM:SS · 第 N 轮 · <会话前8位>`，下挂 1~3 行要点。
@@ -71,6 +76,7 @@
 - 关掉：环境变量 `SCENE_MEMORY_AUTO_TURN=0`。事件不存在（老版本 DSH）时只 warn 一行，不影响插件其他功能。
 - 出错不传染：handler 全程 try/catch，另有 `raceTimeout()` 兜底。`serial` 模式下抛错会打断 `turn/end` 的提交，所以这里宁可漏记也不许抛、不许卡。
 - 依赖 `llm` 注入：`export const inject` 里必须带 `llm`，否则访问 `ctx.llm` 会抛 `cannot get property "llm" without inject`。
+- **排错靠文件日志，不靠控制台**：桌面版是 Electron 打包的，插件的 `console.log` 抓不到（日志目录只有 crash 记录）。设 `SCENE_MEMORY_DEBUG=1` 后，每个关键节点（provider/model、快路成败、stream 的 chunk 类型、正文与思考长度、判废原因、抛错堆栈）都会追加到插件根目录的 `debug.log`，超过 2 MB 自动清零。发布包里不含这个文件；平时开关默认关闭，写盘开销为零。
 
 这一节的存在理由：小模型（0.6B / 4B 这类）经常不调工具、或把"你装了插件"读成"帮我装插件"。全自动记录让"有没有记住"不再依赖模型的自觉；先总结再落盘，是为了让文件里存的是结论而不是流水账。
 

@@ -63,6 +63,26 @@ AI 的上下文窗口是有限的，而人干一件事往往要跨很多轮、�
 
 这条对 0.5B / 0.6B 这类极小模型最有用：它们经常压根不调工具，但每轮聊完，磁盘上都有几句人话。
 
+**云端通道的那次真机验证（1.9.1）**：在桌面版 DSH 里选「DeepSeek 账号 / DeepSeek-V4.1-Flash / 推理强度 High」，
+连发三轮真实对话，每一轮都在 `摘要/自动-2026-12-14.md` 落下 `## 14:38:18 · 第 6 轮 · 063fe7eb` 这样的段，
+正文要点由云端模型自己总结（不是原文照抄），`摘要/最近.md` 同步滚入，`_审计/写入日志.jsonl` 记一条 `mirrored:true`。
+
+第一次跑是失败的，落在原文兜底，原因不是模型不行，而是 DSH 内部的一道校验：
+
+- `ctx.llm.prepareCall(cfg)` 返回的 `prepared.config` 是**归一化后**的配置，界面里选的推理档位会被补成 `reasoningEffort: 'high'`；
+- `prepared.stream(options)` 分发前用 `callConfigEquals` 逐字段比对 `provider / model / reasoningEffort / temperature / maxTokens / stop`，
+  少一个字段就抛 `INVALID_PREPARED_CALL: prepared LLM call config changed before adapter dispatch`；
+- 于是每轮总结都在第一步就炸了，`raceTimeout()` 兜住、退回原文，用户只看到"模型没总结出来"。
+
+修法只有一行：把 `prepared.config` 原样带回去——`prepared.stream({ ...held, system, messages, signal })`；
+另外记住**一个 `prepared` 只能 dispatch 一次**，要重试就重新 `prepareCall()`。
+这个坑以前完全看不到，因为本地 ollama 用户走的是原生 `/api/chat` 快路，根本碰不到 `ctx.llm`。
+
+同批还修了"模型回「无」就判废"：提示词原来把实质内容窄化成"做了什么/结论/下一步"，纯问答轮就被判成没内容。
+现在明确"问答说清楚的结论也算"，只有纯问候、纯报错、空白才允许回"无"；第一次判废还会用更硬的指令重试一次。
+
+排错口子：`SCENE_MEMORY_DEBUG=1` 时每一步都写进插件目录的 `debug.log`（桌面版是 Electron，console 抓不到），超过 2 MB 自动清零。
+
 ## 面板
 
 浏览器打开 `http://127.0.0.1:7788`：
