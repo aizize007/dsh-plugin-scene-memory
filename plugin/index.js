@@ -349,7 +349,7 @@ function installAutoTurn(ctx) {
         seen.set(key, 1)
         if (seen.size > 800) seen.delete(seen.keys().next().value)
         // 先让模型把这一轮压成几条要点；压不出来就退回原文，绝不让落盘失败
-        const summary = await raceTimeout(summarizeTurn(ctx, agent, picked, scene), sumTimeout())
+        const summary = await raceTimeout(summarizeTurn(ctx, agent, picked, scene), sumTimeout() + retryMs())
         dbg(`turn-stopping 第 ${turn} 轮 summaryLen=${summary.length}`)
         const r = M.autoRecord(scene, {
           sessionId: sid, turn,
@@ -368,8 +368,16 @@ function installAutoTurn(ctx) {
 }
 
 function sumTimeout() {
-  const n = Number(process.env.SCENE_MEMORY_SUMMARY_TIMEOUT || 20000)
-  return Number.isFinite(n) && n > 0 ? n : 20000
+  const n = Number(process.env.SCENE_MEMORY_SUMMARY_TIMEOUT || 25000)
+  return Number.isFinite(n) && n > 0 ? n : 25000
+}
+
+// 第一次判废（模型回了"无"、反问，或者干脆超时）之后再给一次独立的小预算。
+// 云端排队经常十几秒才回第一条，20 秒一刀切会把本来能拿到的总结砍掉；
+// 这一份预算不占用第一次的时间，专门用来补一刀。
+function retryMs() {
+  const n = Number(process.env.SCENE_MEMORY_SUMMARY_RETRY || 10000)
+  return Number.isFinite(n) && n > 0 ? n : 10000
 }
 
 // 兜底：即便 adapter 完全忽略 abort，也不让轮次结束卡死在这里
@@ -543,13 +551,16 @@ async function summarizeTurn(ctx, agent, picked, scene) {
   }
   const llm = ctx && ctx.llm
   if (!llm || typeof llm.prepareCall !== 'function') { dbg('ctx.llm 不可用'); return '' }
-  const ctrl = new AbortController()
   const budget = sumTimeout()
-  const timer = setTimeout(() => { try { ctrl.abort() } catch { } }, budget)
-  if (timer.unref) timer.unref()
-  try {
-    const deadline = Date.now() + budget
-    const runOnce = async (sys) => {
+  // 每次调用自带一个 AbortController 和一份预算：第一次用满预算超时了，
+  // 重试那一次仍然有自己的小预算，不会被"已经超时"直接掐掉——
+  // 压测里云端排队时正是这种情形（25 秒才回来一个 finish、正文为空）。
+  const runOnce = async (sys, ms) => {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => { try { ctrl.abort() } catch { } }, ms)
+    if (timer.unref) timer.unref()
+    const started = Date.now()
+    try {
       const cfg = { provider, model, maxTokens: 1024, temperature: 0 }
       const prepared = await llm.prepareCall(cfg, ctrl.signal)
       // 必须把 prepareCall 归一化后的 config 原样带回 stream()：
@@ -572,19 +583,21 @@ async function summarizeTurn(ctx, agent, picked, scene) {
         else if (c && c.type === 'reasoning-delta' && typeof c.text === 'string') think += c.text
         if (out.length > 2000) break
       }
-      dbg(`stream 结束 types=${[...types].join('|')} out=${out.length} think=${think.length} head=${JSON.stringify(out.slice(0, 120))}`)
+      dbg(`stream 结束 用时=${Date.now() - started}ms 预算=${ms}ms types=${[...types].join('|')} out=${out.length} think=${think.length} head=${JSON.stringify(out.slice(0, 120))}`)
       // 思考型模型有时只吐 reasoning 不吐正文：退而求其次，取思考的最后几行
       const raw = out.trim() || think.split('\n').map(s => s.trim()).filter(Boolean).slice(-3).join('\n')
       return tidySummary(raw)
+    } finally {
+      clearTimeout(timer)
     }
-    let clean = await runOnce(SUMMARY_SYS)
+  }
+  try {
+    let clean = await runOnce(SUMMARY_SYS, budget)
     if (!looksLikeSummary(clean)) {
       dbg(`第一次判废 clean=${JSON.stringify(clean.slice(0, 160))}`)
-      // 模型偷懒回"无"或反问时，给一次更硬的指令；预算不够就放弃，宁可存原文也不硬编
-      if (Date.now() < deadline - 2500) {
-        clean = await runOnce(SUMMARY_SYS + '\n这一轮必须写出至少一行要点正文：不许输出"无"，不许反问，不许留空。')
-        dbg(`重试后 clean=${JSON.stringify(clean.slice(0, 160))}`)
-      }
+      // 模型偷懒回"无"、反问，或者干脆超时：用独立的一份小预算再补一刀
+      clean = await runOnce(SUMMARY_SYS + '\n这一轮必须写出至少一行要点正文：不许输出"无"，不许反问，不许留空。', retryMs())
+      dbg(`重试后 clean=${JSON.stringify(clean.slice(0, 160))}`)
     }
     if (!looksLikeSummary(clean)) {
       dbg('最终判废，改存原文')
@@ -595,8 +608,6 @@ async function summarizeTurn(ctx, agent, picked, scene) {
   } catch (e) {
     dbg('ctx.llm 总结异常：' + (e && (e.stack || e.message)))
     throw e
-  } finally {
-    clearTimeout(timer)
   }
 }
 
