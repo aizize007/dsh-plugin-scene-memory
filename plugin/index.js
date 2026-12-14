@@ -20,7 +20,9 @@ if (!process.env.SCENE_MEMORY_ROOT) {
 }
 
 export const name = 'scene-memory'
-export const inject = ['tools', 'systemPrompt']
+// llm 是"每轮总结"用的：Cordis 不声明注入就访问 ctx.llm 会直接抛
+// cannot get property "llm" without inject。DSH 任何能跑模型的 profile 都有这个服务。
+export const inject = ['tools', 'systemPrompt', 'llm']
 
 const log = (...a) => console.log('[scene-memory]', ...a)
 const warn = (...a) => console.warn('[scene-memory]', ...a)
@@ -100,11 +102,25 @@ function safeInject(scene) {
 // 然后跑去调 plugin_manager 查列表。这段每轮都放在注入最前面，把"直接用工具"讲清楚。
 const TOOL_HINT = [
   '【记忆工具已就绪，直接调用】',
-  '我说"记住/存下来/总结"：调用 memory_summary（scene=代码开发，title=标题，text=要存的内容）。',
+  '每轮结束我会自动把这一轮总结并存档，你不需要主动调 memory_summary。',
+  '我说"记住这条规矩"：调用 memory_write 写进 场景私有记忆.md。',
   '我说"接着上次/继续"：调用 memory_read（scene=场景）。',
   '写记忆时 file 只能是这四个名字：身份卡.md、场景私有记忆.md、当前交接.md、派单.md。摘要一律用 memory_summary，不要自己起文件名。',
   '这些工具已经装好了，不要去找插件、不要提议安装、不要查插件列表。',
 ].join('\n') + '\n\n'
+
+// 把最近几轮总结塞进注入，回答"上次干了啥"。默认 700 字符，SCENE_MEMORY_RECENT_CHARS=0 可关
+function recentInject(scene) {
+  try {
+    const max = Number(process.env.SCENE_MEMORY_RECENT_CHARS || 700)
+    if (!max) return ''
+    const r = M.readRecent(scene, max)
+    if (!r) return ''
+    return '【上次干了啥（插件自动总结，最新在最后）】\n' + r + '\n\n'
+  } catch {
+    return ''
+  }
+}
 
 function setup(ctx) {
   M.ensureRoot()
@@ -240,7 +256,7 @@ function setup(ctx) {
       ctx.systemPrompt.section({
         name: 'scene-memory:handoff',
         order: 140,
-        text: ({ agent } = {}) => TOOL_HINT + safeInject(sceneOf(agent)),
+        text: ({ agent } = {}) => TOOL_HINT + recentInject(sceneOf(agent)) + safeInject(sceneOf(agent)),
       })
       sectionedCtxs.add(ctx)
       log('系统提示注入已挂上（systemPrompt.section）')
@@ -303,7 +319,7 @@ function installAutoTurn(ctx) {
   }
   const seen = new Map()
   try {
-    ctx.on('agent/turn-stopping', (payload) => {
+    ctx.on('agent/turn-stopping', async (payload) => {
       try {
         const agent = payload && payload.agent
         const turn = payload && payload.turn
@@ -318,20 +334,109 @@ function installAutoTurn(ctx) {
         if (seen.has(key)) return
         seen.set(key, 1)
         if (seen.size > 800) seen.delete(seen.keys().next().value)
+        // 先让模型把这一轮压成几条要点；压不出来就退回原文，绝不让落盘失败
+        const summary = await raceTimeout(summarizeTurn(ctx, agent, picked, scene), sumTimeout())
         const r = M.autoRecord(scene, {
           sessionId: sid, turn,
           user: picked.user, assistant: picked.assistant, tools: picked.tools,
-          time: Date.now(),
+          summary, time: Date.now(),
         })
-        if (r) log(`自动轮次记录：${scene} 第 ${turn} 轮 → ${r.file}（${r.bytes} B）`)
+        if (r) log(`自动轮次记录：${scene} 第 ${turn} 轮 → ${r.file}（${r.bytes} B，${r.summarized ? '模型总结' : '原文兜底'}）`)
       } catch (e) {
         warn('自动轮次记录失败（不影响本轮）：' + e.message)
       }
     })
-    log('自动轮次记录已挂上（agent/turn-stopping）')
+    log('自动轮次记录已挂上（agent/turn-stopping，含模型总结）')
   } catch (e) {
     warn('自动轮次记录挂载失败：' + e.message)
   }
+}
+
+function sumTimeout() {
+  const n = Number(process.env.SCENE_MEMORY_SUMMARY_TIMEOUT || 12000)
+  return Number.isFinite(n) && n > 0 ? n : 12000
+}
+
+// 兜底：即便 adapter 完全忽略 abort，也不让轮次结束卡死在这里
+function raceTimeout(p, ms) {
+  return Promise.race([
+    Promise.resolve(p).catch((e) => { warn('总结失败，改存原文：' + (e && e.message)); return '' }),
+    new Promise((resolve) => {
+      const t = setTimeout(() => resolve(''), ms + 800)
+      if (t.unref) t.unref()
+    }),
+  ])
+}
+
+// 让"当前这个模型"把这一轮压成要点。走 DSH 自己的 ctx.llm：
+// 不用额外 key、不占本轮对话的上下文（是独立的一次轻量调用），失败就返回空串交给原文兜底。
+const SUMMARY_SYS = [
+  '你是记忆压缩器。把这一轮对话压成 1~3 行中文要点。',
+  '每行一句，只写：做了什么、结论是什么、下一步是什么。',
+  '直接写内容，不要带"做了什么：""结论：""下一步："这类标签。',
+  '不要称呼、不要客套、不要复述原话、不要解释你在干什么。',
+  '这一轮如果没有实质内容（只有寒暄或报错），只输出：无',
+].join('\n')
+
+async function summarizeTurn(ctx, agent, picked, scene) {
+  const llm = ctx && ctx.llm
+  if (!llm || typeof llm.prepareCall !== 'function') return ''
+  const sel = typeof agent?.model?.current === 'function' ? agent.model.current() : null
+  let provider = sel && sel.provider
+  let model = sel && sel.model
+  // SCENE_MEMORY_SUMMARY_MODEL 可以指定专门用来总结的模型：
+  //   "ollama/qwen35-4b:latest" 换 provider；"qwen35-4b:latest" 只换模型、沿用当前 provider。
+  // 0.6B 聊天 + 4B 总结是很实用的组合：总结质量归一个能干活的模型，聊天仍然快。
+  const ov = String(process.env.SCENE_MEMORY_SUMMARY_MODEL || '').trim()
+  if (ov) {
+    const i = ov.indexOf('/')
+    if (i > 0) { provider = ov.slice(0, i); model = ov.slice(i + 1) }
+    else model = ov
+  }
+  if (!provider || !model) return ''
+  const ctrl = new AbortController()
+  const budget = sumTimeout()
+  const timer = setTimeout(() => { try { ctrl.abort() } catch { } }, budget)
+  if (timer.unref) timer.unref()
+  try {
+    const cfg = { provider, model, maxTokens: 220, temperature: 0 }
+    const prepared = await llm.prepareCall(cfg, ctrl.signal)
+    const body = [
+      `场景：${scene}`,
+      picked.user ? `用户说：${picked.user.slice(0, 1200)}` : '',
+      picked.assistant ? `助手回：${picked.assistant.slice(0, 2400)}` : '',
+      picked.tools.length ? `调用工具：${picked.tools.slice(0, 12).join('、')}` : '',
+    ].filter(Boolean).join('\n')
+    let out = ''
+    const stream = prepared.stream({
+      ...cfg,
+      system: SUMMARY_SYS,
+      messages: [{ role: 'user', content: [{ type: 'text', text: body }] }],
+      signal: ctrl.signal,
+    })
+    for await (const c of stream) {
+      if (c && c.type === 'text-delta' && typeof c.text === 'string') out += c.text
+      if (out.length > 2000) break
+    }
+    const clean = out.replace(/<\/?think[^>]*>/gi, '').replace(/\r/g, '').trim()
+    if (!looksLikeSummary(clean)) {
+      warn('总结跑偏（模型在反问而不是概括），改存原文')
+      return ''
+    }
+    return clean
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// 小模型常见的两种"假总结"：反问你"请提供…"、或者压根只吐了一个问句。
+// 这种写进去比不写更坏——记忆读起来像任务没做完。判掉，交给原文兜底。
+function looksLikeSummary(s) {
+  const t = String(s || '').trim()
+  if (!t || t === '无') return false
+  if (/请提供|请告诉|请指定|请补充|需要你提供|请确认/.test(t)) return false
+  if (t.endsWith('？') || t.endsWith('?')) return false
+  return true
 }
 
 // 从 agent.session 取"最新一问一答"：人类说的话、助手说的话、调了哪些工具

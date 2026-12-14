@@ -437,16 +437,25 @@ export function addSummary(scene, text, title = '') {
 }
 
 // ———————— 全自动轮次记录 ————————
-// 由 DSH 的 agent/turn-stopping 事件驱动：每轮关闭前把"用户说了什么 / 助手回了什么 / 调了哪些工具"
-// 追加到 场景/<场景>/摘要/自动-<日期>.md。一天一份、只追加、不覆盖。
+// 由 DSH 的 agent/turn-stopping 事件驱动：每轮关闭前让模型把这一轮压成几条要点，
+// 再追加到 场景/<场景>/摘要/自动-<日期>.md。一天一份、只追加、不覆盖。
+// 同时把最后一条要点写进 摘要/最近.md（只留 5 条），给下一轮当"上次干了啥"。
 // 不按份数清理（沿用既定规矩），单份接近 180 KB 时自动换 -2、-3。
 const AUTO_MAX = 180 * 1024
+const RECENT_MAX = 5
 
-export function autoRecord(scene, { sessionId = '', turn = 0, user = '', assistant = '', tools = [], time } = {}) {
+export function autoRecord(scene, { sessionId = '', turn = 0, user = '', assistant = '', tools = [], summary = '', time } = {}) {
   const u = String(user || '').trim()
   const a = String(assistant || '').trim()
   const tl = Array.isArray(tools) ? tools.filter(Boolean) : []
-  if (!u && !a && !tl.length) return null
+  const sumLines = String(summary || '')
+    .split('\n')
+    .map(s => s.replace(/^[-*·\s]+/, '').trim())
+    .filter(s => s && s !== '无')
+    .slice(0, 5)
+  if (!sumLines.length && !u && !a && !tl.length) return null
+  // SCENE_MEMORY_AUTO_RAW=0：模型压不出来时宁可不写，也不把原文灌进来
+  if (!sumLines.length && process.env.SCENE_MEMORY_AUTO_RAW === '0') return null
   const dir = safeJoin('场景', scene, '摘要')
   fs.mkdirSync(dir, { recursive: true })
   const day = new Date(time || Date.now())
@@ -470,18 +479,54 @@ export function autoRecord(scene, { sessionId = '', turn = 0, user = '', assista
   const tag = String(sessionId || '').replace(/^session-/, '').slice(0, 8)
   const block = [
     `\n## ${hh} · 第 ${turn} 轮${tag ? ' · ' + tag : ''}`,
-    u ? `- 用户：${clip(u, 200)}` : '',
-    a ? `- 助手：${clip(a, 400)}` : '',
-    tl.length ? `- 工具：${tl.slice(0, 12).join('、')}` : '',
+    sumLines.length ? sumLines.map(s => '- ' + clip(s, 160)).join('\n') : '',
+    !sumLines.length && u ? `- 用户：${clip(u, 200)}` : '',
+    !sumLines.length && a ? `- 助手：${clip(a, 400)}（模型没总结出来，存的是原文）` : '',
+    !sumLines.length && tl.length ? `- 工具：${tl.slice(0, 12).join('、')}` : '',
   ].filter(Boolean).join('\n') + '\n'
   const head = cur || [
     `# 自动轮次记录 · ${d}`,
     '',
-    '> 每轮关闭时由插件自动追加，不需要模型调用工具。同一天写在同一份里，接近 180 KB 自动换下一份。',
+    '> 每轮关闭时由插件自动追加：模型先把这一轮压成几条要点，再写进来。同一天写在同一份里，接近 180 KB 自动换下一份。',
     '',
   ].join('\n')
   const w = write(rel, head + block)
-  return { file: w.file, bytes: w.size, mirrored: w.mirrored }
+  if (sumLines.length) {
+    try { pushRecent(scene, { time: time || Date.now(), turn, line: clip(sumLines[0], 90) }) } catch (e) { /* 最近清单失败不影响主记录 */ }
+  }
+  return { file: w.file, bytes: w.size, mirrored: w.mirrored, summarized: sumLines.length > 0 }
+}
+
+// 摘要/最近.md：只留最近 5 条，一行一条。下一轮注入用它回答"上次干了啥"
+export function pushRecent(scene, { time, turn = 0, line = '' }) {
+  const t = String(line || '').trim()
+  if (!t) return null
+  const rel = path.join('场景', scene, '摘要', '最近.md')
+  const cur = read(rel)
+  const d = new Date(time || Date.now())
+  const pad = (n) => String(n).padStart(2, '0')
+  const item = `- ${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}（第 ${turn} 轮）${t}`
+  let items = cur.split('\n').filter(s => s.startsWith('- '))
+  items.push(item)
+  if (items.length > RECENT_MAX) items = items.slice(-RECENT_MAX)
+  const head = `# 最近的总结\n\n> 每轮自动压成一行，只留最近 ${RECENT_MAX} 条，用来回答下一轮的"上次干了啥"。\n\n`
+  const w = write(rel, head + items.join('\n') + '\n')
+  return { file: w.file, items: items.length }
+}
+
+export function readRecent(scene, maxChars = 700) {
+  const t = read(path.join('场景', scene, '摘要', '最近.md'))
+  if (!t) return ''
+  const items = t.split('\n').filter(s => s.startsWith('- '))
+  const out = []
+  let used = 0
+  for (let i = items.length - 1; i >= 0; i--) {
+    const s = items[i]
+    if (used + s.length > maxChars && out.length) break
+    out.unshift(s)
+    used += s.length + 1
+  }
+  return out.join('\n')
 }
 
 // 换会话：旧交接原样进归档，再开一份新的
