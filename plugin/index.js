@@ -283,7 +283,101 @@ function setup(ctx) {
     }
   }
 
+  installAutoTurn(ctx)
+
   log('装配完成，10 个 memory_* 工具已就绪')
+}
+
+// ———————— 全自动轮次记录 ————————
+// DSH 在每轮关闭前会以 serial 模式派发 agent/turn-stopping，payload 带 { agent, turn, signal }。
+// 挂在这里，这一轮就会被自动落进摘要，不再依赖模型"记得调工具"。
+// 两条铁律：绝不抛错（serial 模式下抛错会打断 turn/end 提交）；不阻塞（只做同步小写入）。
+function installAutoTurn(ctx) {
+  if (process.env.SCENE_MEMORY_AUTO_TURN === '0') {
+    log('自动轮次记录已关闭（SCENE_MEMORY_AUTO_TURN=0）')
+    return
+  }
+  if (typeof ctx.on !== 'function') {
+    warn('ctx.on 不可用，自动轮次记录未启用')
+    return
+  }
+  const seen = new Map()
+  try {
+    ctx.on('agent/turn-stopping', (payload) => {
+      try {
+        const agent = payload && payload.agent
+        const turn = payload && payload.turn
+        if (!agent || typeof turn !== 'number') return
+        const sid = String(agent.id || '')
+        const scene = sceneOf(agent) || '代码开发'
+        const picked = pickTurn(agent)
+        // 指纹 = 最后一条助手消息的 id：同一份回复重复触发不会写第二遍，
+        // 恢复会话时 turn 号会跳变，按 turn 去重会把旧轮次重记一遍。
+        if (!picked.fingerprint) return
+        const key = sid + '|' + picked.fingerprint
+        if (seen.has(key)) return
+        seen.set(key, 1)
+        if (seen.size > 800) seen.delete(seen.keys().next().value)
+        const r = M.autoRecord(scene, {
+          sessionId: sid, turn,
+          user: picked.user, assistant: picked.assistant, tools: picked.tools,
+          time: Date.now(),
+        })
+        if (r) log(`自动轮次记录：${scene} 第 ${turn} 轮 → ${r.file}（${r.bytes} B）`)
+      } catch (e) {
+        warn('自动轮次记录失败（不影响本轮）：' + e.message)
+      }
+    })
+    log('自动轮次记录已挂上（agent/turn-stopping）')
+  } catch (e) {
+    warn('自动轮次记录挂载失败：' + e.message)
+  }
+}
+
+// 从 agent.session 取"最新一问一答"：人类说的话、助手说的话、调了哪些工具
+// 锚点是最后一条有文字的 assistant 消息，往前找最近一条人类 user —— 这样即使会话被恢复、
+// turn 号跳变，也只会记最新那段，不会把历史里的旧轮次又抄一遍。
+function pickTurn(agent) {
+  const out = { user: '', assistant: '', tools: [], fingerprint: '' }
+  try {
+    const sess = agent && agent.session
+    if (!sess || typeof sess.deriveMessages !== 'function') return out
+    const msgs = sess.deriveMessages()
+    if (!Array.isArray(msgs) || msgs.length === 0) return out
+    // 超长会话不做，宁可漏一轮也不让每轮关闭都卡在这儿
+    if (msgs.length > 2000) return out
+    // 只认人类输入：runtime-context / 插件注入的 user 消息（source.kind 不是 'user'）要跳过
+    const isHuman = (m) => m && m.role === 'user' && (!m.source || m.source.kind === 'user')
+    const textOf = (m) => {
+      const c = m && m.content
+      if (typeof c === 'string') return c
+      if (!Array.isArray(c)) return ''
+      return c.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n')
+    }
+    let ai = -1
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i] && msgs[i].role === 'assistant' && textOf(msgs[i])) { ai = i; break }
+    }
+    if (ai < 0) return out
+    let ui = -1
+    for (let i = ai - 1; i >= 0; i--) if (isHuman(msgs[i])) { ui = i; break }
+    out.user = ui >= 0 ? textOf(msgs[ui]) : ''
+    out.assistant = textOf(msgs[ai])
+    out.fingerprint = String(msgs[ai].id || '') ||
+      ('idx:' + ai + ':' + out.assistant.length + ':' + out.assistant.slice(0, 40))
+    for (let i = Math.max(0, ui); i <= ai; i++) {
+      const c = msgs[i] && msgs[i].content
+      if (Array.isArray(c)) {
+        for (const b of c) {
+          if (b && typeof b.name === 'string' && /tool/i.test(String(b.type || ''))) out.tools.push(b.name)
+        }
+      }
+    }
+  } catch (e) {
+    warn('取本轮消息失败：' + e.message)
+  }
+  out.tools = [...new Set(out.tools)]
+  return out
 }
 
 export function apply(ctx, config) {

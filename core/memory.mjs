@@ -436,6 +436,54 @@ export function addSummary(scene, text, title = '') {
   return name
 }
 
+// ———————— 全自动轮次记录 ————————
+// 由 DSH 的 agent/turn-stopping 事件驱动：每轮关闭前把"用户说了什么 / 助手回了什么 / 调了哪些工具"
+// 追加到 场景/<场景>/摘要/自动-<日期>.md。一天一份、只追加、不覆盖。
+// 不按份数清理（沿用既定规矩），单份接近 180 KB 时自动换 -2、-3。
+const AUTO_MAX = 180 * 1024
+
+export function autoRecord(scene, { sessionId = '', turn = 0, user = '', assistant = '', tools = [], time } = {}) {
+  const u = String(user || '').trim()
+  const a = String(assistant || '').trim()
+  const tl = Array.isArray(tools) ? tools.filter(Boolean) : []
+  if (!u && !a && !tl.length) return null
+  const dir = safeJoin('场景', scene, '摘要')
+  fs.mkdirSync(dir, { recursive: true })
+  const day = new Date(time || Date.now())
+  const pad = (n) => String(n).padStart(2, '0')
+  const d = `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`
+  const hh = `${pad(day.getHours())}:${pad(day.getMinutes())}:${pad(day.getSeconds())}`
+  let rel = ''
+  let cur = ''
+  for (let i = 1; i <= 9; i++) {
+    const name = `自动-${d}${i === 1 ? '' : '-' + i}.md`
+    const r = path.join('场景', scene, '摘要', name)
+    const body = read(r)
+    if (Buffer.byteLength(body, 'utf8') < AUTO_MAX) { rel = r; cur = body; break }
+  }
+  if (!rel) return null
+  const clip = (s, n) => {
+    const t = s.replace(/\s*\n\s*/g, ' ').trim()
+    return t.length > n ? t.slice(0, n) + '…' : t
+  }
+  // DSH 的 agent.id 形如 session-<uuid>，前缀去掉再截 8 位，否则每行都只剩 "session-"
+  const tag = String(sessionId || '').replace(/^session-/, '').slice(0, 8)
+  const block = [
+    `\n## ${hh} · 第 ${turn} 轮${tag ? ' · ' + tag : ''}`,
+    u ? `- 用户：${clip(u, 200)}` : '',
+    a ? `- 助手：${clip(a, 400)}` : '',
+    tl.length ? `- 工具：${tl.slice(0, 12).join('、')}` : '',
+  ].filter(Boolean).join('\n') + '\n'
+  const head = cur || [
+    `# 自动轮次记录 · ${d}`,
+    '',
+    '> 每轮关闭时由插件自动追加，不需要模型调用工具。同一天写在同一份里，接近 180 KB 自动换下一份。',
+    '',
+  ].join('\n')
+  const w = write(rel, head + block)
+  return { file: w.file, bytes: w.size, mirrored: w.mirrored }
+}
+
 // 换会话：旧交接原样进归档，再开一份新的
 export function handoff(scene) {
   const cur = read(path.join('场景', scene, '当前交接.md'))
