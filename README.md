@@ -161,6 +161,13 @@ Invoke-RestMethod http://127.0.0.1:7788/api/health   # 有返回 = 面板正常
 
 用 0.5B / 0.6B 这种极小模型时这两条最有用：它可能压根不调工具，但每轮聊完，磁盘上都有一段人话总结。
 
+**思考型模型有个坑，插件已经替你绕开了**：Qwen3 系这类会先"想"再答的模型，在 OpenAI 兼容
+接口上会把 token 几乎全烧在思考里，正文是空串。实测 `qwen35-4b` 走兼容接口 16~75 秒、`content` 全空；
+改走 ollama 原生 `/api/chat` 并带 `think:false`，1.4 秒、12 个 token 就给出可用要点。
+所以每轮总结默认先走本地 ollama 原生接口（地址取 `SCENE_MEMORY_OLLAMA`，默认 `http://127.0.0.1:11434`），
+连不上、模型不在里头或返回空，再自动退回 DSH 自己的 `ctx.llm`。纯云端用户（OpenAI / DeepSeek API）
+设 `SCENE_MEMORY_OLLAMA=off` 即可跳过这一步。
+
 **一句实话**：总结质量等于聊天质量。模型自己答歪了（把小模型常见的"技能列表"读成任务），总结出来的必然也是歪的。
 所以插件会过滤两种"假总结"——反问你"请提供…"、或者通篇只有一个问句——判废后退回原文并标注，不让它污染记忆。
 真要让总结好看，用 `SCENE_MEMORY_SUMMARY_MODEL` 指一个能干的模型：
@@ -239,6 +246,7 @@ Memory/
 | `SCENE_MEMORY_AUTO_TURN` | 1 | 设为 0 关掉每轮自动记录 |
 | `SCENE_MEMORY_SUMMARY_TIMEOUT` | 12000 | 单轮总结的超时（毫秒），超时改存原文 |
 | `SCENE_MEMORY_SUMMARY_MODEL` | 空 | 指定专门做总结的模型，如 `ollama/qwen35-4b:latest`；留空就用当前对话模型 |
+| `SCENE_MEMORY_OLLAMA` | `http://127.0.0.1:11434` | 总结时优先走的本地 ollama 地址（原生接口，能关掉思考）；设 `off` 跳过 |
 | `SCENE_MEMORY_AUTO_RAW` | 1 | 设为 0 则总结失败时宁可不写、不存原文 |
 | `SCENE_MEMORY_RECENT_CHARS` | 700 | "上次干了啥"注入上限（字符），0 = 不注入 |
 | `SCENE_MEMORY_PORT` | 7788 | 面板端口 |

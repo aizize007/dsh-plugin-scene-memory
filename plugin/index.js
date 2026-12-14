@@ -378,9 +378,45 @@ const SUMMARY_SYS = [
   '这一轮如果没有实质内容（只有寒暄或报错），只输出：无',
 ].join('\n')
 
+// 本地 ollama 的原生 /api/chat 支持 think:false。思考型模型（Qwen3 系）在 OpenAI 兼容
+// 接口上会把 token 全烧在思考里、正文永远是空串，只有这条路关得掉思考。
+// 实测 qwen35-4b：兼容接口 16~75 秒且 content 为空；原生 think:false 1.4 秒、12 token 出结果。
+// 设 SCENE_MEMORY_OLLAMA=off 可关闭这条快路（纯云端用户用不到）。
+async function ollamaSummary(model, body, budgetMs) {
+  const base = String(process.env.SCENE_MEMORY_OLLAMA || 'http://127.0.0.1:11434').trim()
+  if (!base || base === 'off' || base === '0') throw new Error('本地总结已关闭')
+  const ctrl = new AbortController()
+  const t = setTimeout(() => { try { ctrl.abort() } catch { } }, budgetMs)
+  if (t.unref) t.unref()
+  try {
+    const r = await fetch(base.replace(/\/+$/, '') + '/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        stream: false,
+        think: false,
+        options: { temperature: 0, num_predict: 220 },
+        messages: [
+          { role: 'system', content: SUMMARY_SYS },
+          { role: 'user', content: body },
+        ],
+      }),
+      signal: ctrl.signal,
+    })
+    if (!r.ok) throw new Error('HTTP ' + r.status)
+    const j = await r.json()
+    const msg = (j && j.message) || {}
+    const txt = String(msg.content || '').trim()
+    if (txt) return txt
+    // 有些版本关了思考仍把结果留在 thinking 字段里，取最后几行
+    return String(msg.thinking || '').trim().split('\n').map(s => s.trim()).filter(Boolean).slice(-3).join('\n')
+  } finally {
+    clearTimeout(t)
+  }
+}
+
 async function summarizeTurn(ctx, agent, picked, scene) {
-  const llm = ctx && ctx.llm
-  if (!llm || typeof llm.prepareCall !== 'function') return ''
   const sel = typeof agent?.model?.current === 'function' ? agent.model.current() : null
   let provider = sel && sel.provider
   let model = sel && sel.model
@@ -394,19 +430,28 @@ async function summarizeTurn(ctx, agent, picked, scene) {
     else model = ov
   }
   if (!provider || !model) return ''
+  const body = [
+    `场景：${scene}`,
+    picked.user ? `用户说：${picked.user.slice(0, 1200)}` : '',
+    picked.assistant ? `助手回：${picked.assistant.slice(0, 2400)}` : '',
+    picked.tools.length ? `调用工具：${picked.tools.slice(0, 12).join('、')}` : '',
+  ].filter(Boolean).join('\n')
+  // ① 先走本地 ollama 原生接口：快、且能关掉思考。失败（没装 ollama / 连不上 / 模型不在）才往下走。
+  try {
+    const fast = tidySummary(await ollamaSummary(model, body, Math.min(sumTimeout(), 8000)))
+    if (looksLikeSummary(fast)) return fast
+  } catch (e) {
+    warn('本地总结没走通，改用 ctx.llm：' + (e && e.message))
+  }
+  const llm = ctx && ctx.llm
+  if (!llm || typeof llm.prepareCall !== 'function') return ''
   const ctrl = new AbortController()
   const budget = sumTimeout()
   const timer = setTimeout(() => { try { ctrl.abort() } catch { } }, budget)
   if (timer.unref) timer.unref()
   try {
-    const cfg = { provider, model, maxTokens: 220, temperature: 0 }
+    const cfg = { provider, model, maxTokens: 900, temperature: 0 }
     const prepared = await llm.prepareCall(cfg, ctrl.signal)
-    const body = [
-      `场景：${scene}`,
-      picked.user ? `用户说：${picked.user.slice(0, 1200)}` : '',
-      picked.assistant ? `助手回：${picked.assistant.slice(0, 2400)}` : '',
-      picked.tools.length ? `调用工具：${picked.tools.slice(0, 12).join('、')}` : '',
-    ].filter(Boolean).join('\n')
     let out = ''
     const stream = prepared.stream({
       ...cfg,
@@ -414,11 +459,15 @@ async function summarizeTurn(ctx, agent, picked, scene) {
       messages: [{ role: 'user', content: [{ type: 'text', text: body }] }],
       signal: ctrl.signal,
     })
+    let think = ''
     for await (const c of stream) {
       if (c && c.type === 'text-delta' && typeof c.text === 'string') out += c.text
+      else if (c && c.type === 'reasoning-delta' && typeof c.text === 'string') think += c.text
       if (out.length > 2000) break
     }
-    const clean = out.replace(/<\/?think[^>]*>/gi, '').replace(/\r/g, '').trim()
+    // 思考型模型有时只吐 reasoning 不吐正文：退而求其次，取思考的最后几行
+    const raw = out.trim() || think.split('\n').map(s => s.trim()).filter(Boolean).slice(-3).join('\n')
+    const clean = tidySummary(raw)
     if (!looksLikeSummary(clean)) {
       warn('总结跑偏（模型在反问而不是概括），改存原文')
       return ''
@@ -427,6 +476,22 @@ async function summarizeTurn(ctx, agent, picked, scene) {
   } finally {
     clearTimeout(timer)
   }
+}
+
+// 小模型不肯守"不要带标签"的规矩，经常把「做了什么：…结论是什么：…下一步是什么：…」
+// 挤成一行吐出来。这里统一把字段名当分隔符切开、剥掉标签、丢掉"无"这类空字段，
+// 比指望模型守规矩可靠得多。
+function tidySummary(s) {
+  let t = String(s || '').replace(/<\/?think[^>]*>/gi, '').replace(/\r/g, '').trim()
+  if (!t) return ''
+  t = t.replace(/(?:^|[\s。；;])(做了什么|结论(?:是什么)?|下一步(?:是什么)?|要点|摘要)\s*[:：]/g, '\n')
+  const lines = t.split('\n')
+    .map(x => x.trim()
+      .replace(/^[-*•\d.、\s]+/, '')
+      .replace(/^[。；;，,]+/, '')
+      .replace(/[。；;，,]+$/, ''))
+    .filter(x => x && !/^(无|没有|暂无|暂无内容|N\/A|none)$/i.test(x))
+  return lines.slice(0, 3).join('\n')
 }
 
 // 小模型常见的两种"假总结"：反问你"请提供…"、或者压根只吐了一个问句。
