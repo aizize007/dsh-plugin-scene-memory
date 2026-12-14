@@ -118,7 +118,7 @@ function setup(ctx) {
 
   regTool(ctx, {
     name: 'memory_write',
-    description: '写入场景记忆。自动套 6KB 交接 / 24KB 建议 / 40KB 硬闸，超限会报错并告诉你要删多少字节',
+    description: '写入场景记忆。file 只能是这四个名字之一：身份卡.md / 场景私有记忆.md / 当前交接.md / 派单.md（不填默认 场景私有记忆.md）。填别的名字不会丢，但会被自动存到该场景的 其他/ 子目录，那份不参与每轮注入。自动套 6KB 交接 / 24KB 建议 / 40KB 硬闸，超限会报错并告诉你要删多少字节',
     parameters: obj({ scene: S.str, content: S.str, file: S.str }, ['scene', 'content']),
     execute: ({ scene, file, content }) => M.write(path.join('场景', scene, file || '场景私有记忆.md'), content),
   })

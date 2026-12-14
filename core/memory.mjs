@@ -139,11 +139,58 @@ function gateKey(rel) {
     .toLowerCase()
 }
 
+// ———————— 标准文件清单 ————————
+// 只有这几个名字有明确语义：会被每轮注入、被体检、被面板读。
+// 模型随手起个名字（比如把「当前交接.md」写成「交接.md」）也会落盘，
+// 但那份文件谁都不会读，等于多一个孤儿。所以非标准名统一归到 其他/。
+const SCENE_STD = ['身份卡.md', '场景私有记忆.md', '当前交接.md', '派单.md']
+const SCENE_SUB = ['摘要', '项目记忆', '归档', '其他']
+const MAX_ANY = 200 * 1024
+
+// 把写入目标归一到标准位置，返回 { rel, notice }
+export function normalizeTarget(rel) {
+  const raw0 = String(rel ?? '').split(/[\\/]+/).filter(s => s && s !== '.')
+  // 只要有一段是 ..，直接拒：不能靠"重定向到 其他/"把穿越路径洗白
+  if (raw0.some(p => p === '..') || gateKey(raw0.join('/')).split('/').includes('..')) {
+    throw new Error('路径里不能有 ..（会被当成跳出场景目录）')
+  }
+  const r = raw0.join('/')
+  if (!r) return { rel: r, notice: '' }
+  const seg = gateKey(r).split('/')
+  const raw = r.split('/')
+
+  if (seg[0] === '_审计' || seg[0] === '_归档' || seg[0] === '_共享') return { rel: r, notice: '' }
+
+  if (seg[0] === '场景' && seg.length >= 3) {
+    const scene = raw[1]
+    if (seg.length === 3) {
+      if (SCENE_STD.includes(seg[2])) return { rel: r, notice: '' }
+      return {
+        rel: `场景/${scene}/其他/${raw[2]}`,
+        notice: `「${raw[2]}」不是标准文件名，已存到 场景/${scene}/其他/ —— 它不会被每轮注入。标准名只有：${SCENE_STD.join(' / ')}`,
+      }
+    }
+    if (SCENE_SUB.includes(seg[2])) return { rel: r, notice: '' }
+    return {
+      rel: `场景/${scene}/其他/${raw.slice(2).join('/')}`,
+      notice: `未知子目录「${raw[2]}」，已存到 场景/${scene}/其他/`,
+    }
+  }
+
+  if (seg[0] === '场景') return { rel: r, notice: '' }
+  return { rel: `其他/${r}`, notice: `「${r}」不在记忆清单里，已存到 其他/ —— 不会被注入。` }
+}
+
 // 写文件：按文件类型套闸门；超限直接抛错，把差额告诉调用方该删多少
 export function write(rel, content) {
-  const p = safeJoin(rel)
+  const t = normalizeTarget(rel)
+  const finalRel = t.rel || rel
+  const p = safeJoin(finalRel)
   const size = Buffer.byteLength(String(content ?? ''), 'utf8')
-  const key = gateKey(rel)
+  if (size > MAX_ANY) {
+    throw new Error(`单文件上限 ${MAX_ANY / 1024} KB，这次写了 ${size} B`)
+  }
+  const key = gateKey(finalRel)
   if (key.endsWith('当前交接.md') && size > LIMITS.handoff) {
     throw new Error(`当前交接超限：${size} B > ${LIMITS.handoff} B，请删掉 ${size - LIMITS.handoff} B`)
   }
@@ -159,14 +206,15 @@ export function write(rel, content) {
   try {
     const b = backupRoot()
     fs.mkdirSync(b, { recursive: true })
-    const to = path.join(b, rel)
+    const to = path.join(b, finalRel)
     fs.mkdirSync(path.dirname(to), { recursive: true })
     fs.copyFileSync(p, to)
   } catch (e) {
     console.warn('[scene-memory] 备份镜像失败：' + e.message)
   }
-  audit({ file: rel.split(path.sep).join('/'), bytes: size })
-  return { size }
+  const shown = finalRel.split(path.sep).join('/')
+  audit({ file: shown, bytes: size })
+  return { size, file: shown, notice: t.notice }
 }
 
 // ———————— 写盘审计：谁、什么时候、写了哪个文件、多大 ————————
@@ -382,6 +430,17 @@ export function check() {
     const seal = verifySeal(s.name)
     if (s.handoff && !seal.sealed) out.push({ scene: s.name, level: 'warn', msg: '交接没盖章：换会话前跑 node cli.mjs seal "' + s.name + '"' })
     else if (seal.sealed && !seal.match) out.push({ scene: s.name, level: 'warn', msg: '交接改过但没重新盖章，换会话会带走未盖章的内容' })
+
+    // 清单外文件：场景根目录下混进来的非标准 .md（历史遗留、手工拷进来的）
+    try {
+      const dir = safeJoin('场景', s.name)
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.endsWith('.md')) continue
+        if (!SCENE_STD.includes(f.toLowerCase())) {
+          out.push({ scene: s.name, level: 'warn', msg: `「${f}」不在记忆清单里，不参与注入；要留就挪到 其他/` })
+        }
+      }
+    } catch {}
   }
   return out
 }
