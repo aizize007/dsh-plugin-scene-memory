@@ -273,7 +273,9 @@ Memory/
 | `SCENE_MEMORY_MAX_GB` | 5 | 备份总容量上限 |
 | `SCENE_MEMORY_AUTO_MIN` | 30 | 自动备份间隔（分钟），0 = 关 |
 | `SCENE_MEMORY_AUTO_TURN` | 1 | 设为 0 关掉每轮自动记录 |
-| `SCENE_MEMORY_SUMMARY_TIMEOUT` | 12000 | 单轮总结的超时（毫秒），超时改存原文 |
+| `SCENE_MEMORY_SUMMARY_BUDGET` | 45000 | 单轮总结的总预算（毫秒），首轮 + 补刀都在里面，超了写原文 |
+| `SCENE_MEMORY_SUMMARY_TIMEOUT` | 35000 | 首轮总结的超时（毫秒），不超过总预算 |
+| `SCENE_MEMORY_SUMMARY_RETRY` | 10000 | 判废后补刀的额度（毫秒），从总预算剩余里取 |
 | `SCENE_MEMORY_SUMMARY_MODEL` | 空 | 指定专门做总结的模型，如 `ollama/qwen35-4b:latest`；留空就用当前对话模型 |
 | `SCENE_MEMORY_OLLAMA` | `http://127.0.0.1:11434` | 总结时优先走的本地 ollama 地址（原生接口，能关掉思考）；设 `off` 跳过 |
 | `SCENE_MEMORY_SUMMARY_URL` | 空 | 完整端点地址，可写到 `/api/chat`；比 `SCENE_MEMORY_OLLAMA` 优先 |

@@ -349,7 +349,7 @@ function installAutoTurn(ctx) {
         seen.set(key, 1)
         if (seen.size > 800) seen.delete(seen.keys().next().value)
         // 先让模型把这一轮压成几条要点；压不出来就退回原文，绝不让落盘失败
-        const summary = await raceTimeout(summarizeTurn(ctx, agent, picked, scene), sumTimeout() + retryMs())
+        const summary = await raceTimeout(summarizeTurn(ctx, agent, picked, scene), totalBudget() + 1500)
         dbg(`turn-stopping 第 ${turn} 轮 summaryLen=${summary.length}`)
         const r = M.autoRecord(scene, {
           sessionId: sid, turn,
@@ -367,14 +367,23 @@ function installAutoTurn(ctx) {
   }
 }
 
-function sumTimeout() {
-  const n = Number(process.env.SCENE_MEMORY_SUMMARY_TIMEOUT || 25000)
-  return Number.isFinite(n) && n > 0 ? n : 25000
+// 整轮总结的总预算（硬上限，默认 45 秒）：首轮 + 补刀都算在里面，
+// 任何环境变量调大也只能在这个上限之内分配，保证轮末钩子不会无限拖住。
+function totalBudget() {
+  const n = Number(process.env.SCENE_MEMORY_SUMMARY_BUDGET || 45000)
+  const v = Number.isFinite(n) && n > 0 ? n : 45000
+  return Math.max(v, 5000)
 }
 
-// 第一次判废（模型回了"无"、反问，或者干脆超时）之后再给一次独立的小预算。
-// 云端排队经常十几秒才回第一条，20 秒一刀切会把本来能拿到的总结砍掉；
-// 这一份预算不占用第一次的时间，专门用来补一刀。
+// 首轮预算（默认 35 秒）。云端排队常要十几秒才回第一条，短预算会白丢总结。
+function sumTimeout() {
+  const n = Number(process.env.SCENE_MEMORY_SUMMARY_TIMEOUT || 35000)
+  const v = Number.isFinite(n) && n > 0 ? n : 35000
+  return Math.min(v, totalBudget())
+}
+
+// 第一次判废（模型回了"无"、反问，或者干脆超时）之后再补一刀。
+// 补刀额度从总预算的剩余里取：首轮没烧掉多少，就还能给满；首轮烧光了，也不会超额。
 function retryMs() {
   const n = Number(process.env.SCENE_MEMORY_SUMMARY_RETRY || 10000)
   return Number.isFinite(n) && n > 0 ? n : 10000
@@ -553,8 +562,9 @@ async function summarizeTurn(ctx, agent, picked, scene) {
   if (!llm || typeof llm.prepareCall !== 'function') { dbg('ctx.llm 不可用'); return '' }
   const budget = sumTimeout()
   // 每次调用自带一个 AbortController 和一份预算：第一次用满预算超时了，
-  // 重试那一次仍然有自己的小预算，不会被"已经超时"直接掐掉——
-  // 压测里云端排队时正是这种情形（25 秒才回来一个 finish、正文为空）。
+  // 补刀那一次仍然能拿到剩余额度，不会被"已经超时"直接掐掉——
+  // 压测里云端排队时正是这种情形（十几秒才回来一个 finish、正文为空）。
+  // 两段加起来不超 totalBudget()（默认 45 秒）。
   const runOnce = async (sys, ms) => {
     const ctrl = new AbortController()
     const timer = setTimeout(() => { try { ctrl.abort() } catch { } }, ms)
@@ -591,12 +601,16 @@ async function summarizeTurn(ctx, agent, picked, scene) {
       clearTimeout(timer)
     }
   }
+  const t0 = Date.now()
   try {
     let clean = await runOnce(SUMMARY_SYS, budget)
     if (!looksLikeSummary(clean)) {
       dbg(`第一次判废 clean=${JSON.stringify(clean.slice(0, 160))}`)
-      // 模型偷懒回"无"、反问，或者干脆超时：用独立的一份小预算再补一刀
-      clean = await runOnce(SUMMARY_SYS + '\n这一轮必须写出至少一行要点正文：不许输出"无"，不许反问，不许留空。', retryMs())
+      // 模型偷懒回"无"、反问，或者干脆超时：补一刀，额度从总预算的剩余里取
+      const left = totalBudget() - (Date.now() - t0)
+      const ms2 = Math.max(1500, Math.min(retryMs(), left))
+      dbg(`补刀预算=${ms2}ms 剩余=${left}ms`)
+      clean = await runOnce(SUMMARY_SYS + '\n这一轮必须写出至少一行要点正文：不许输出"无"，不许反问，不许留空。', ms2)
       dbg(`重试后 clean=${JSON.stringify(clean.slice(0, 160))}`)
     }
     if (!looksLikeSummary(clean)) {
