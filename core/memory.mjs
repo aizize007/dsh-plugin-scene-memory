@@ -202,19 +202,53 @@ export function write(rel, content) {
   }
   fs.mkdirSync(path.dirname(p), { recursive: true })
   fs.writeFileSync(p, content, 'utf8')
-  // 双轨：写完立刻镜像这一个文件（备份目录不存在就建）
+  // 双轨：写完立刻镜像这一个文件
+  // Windows 上 copyfile 会偶发 EPERM/EBUSY（杀软扫描、面板正在读、并发写同一文件时目标句柄未释放），
+  // 并且这类锁可能持续几百毫秒。所以：指数退避重试 6 次（累计约 1.2 秒），
+  // 仍失败就进 pendingMirror 队列，下一次任何写入开头先补镜像，保证最终一致而不是永久掉队。
+  flushPending()
+  const mirrored = mirrorOne(finalRel)
+  const shown = finalRel.split(path.sep).join('/')
+  audit({ file: shown, bytes: size, mirrored })
+  return { size, file: shown, notice: t.notice, mirrored }
+}
+
+// 镜像失败待补队列（只在内存里，进程重启后由 backup 命令整份重建兜底）
+const pendingMirror = new Set()
+
+function mirrorOne(rel) {
   try {
     const b = backupRoot()
-    fs.mkdirSync(b, { recursive: true })
-    const to = path.join(b, finalRel)
+    const src = safeJoin(rel)
+    if (!fs.existsSync(src)) return true
+    const to = path.join(b, rel)
     fs.mkdirSync(path.dirname(to), { recursive: true })
-    fs.copyFileSync(p, to)
+    let lastErr = null
+    for (let i = 0; i < 6; i++) {
+      try { fs.copyFileSync(src, to); pendingMirror.delete(rel); return true }
+      catch (e) { lastErr = e; sleepSync(20 * 2 ** i) }
+    }
+    pendingMirror.add(rel)
+    console.warn('[scene-memory] 备份镜像失败（已退避重试 6 次，已加入待补队列）：' + (lastErr && lastErr.message))
+    return false
   } catch (e) {
-    console.warn('[scene-memory] 备份镜像失败：' + e.message)
+    pendingMirror.add(rel)
+    console.warn('[scene-memory] 备份镜像失败（已加入待补队列）：' + e.message)
+    return false
   }
-  const shown = finalRel.split(path.sep).join('/')
-  audit({ file: shown, bytes: size })
-  return { size, file: shown, notice: t.notice }
+}
+
+function flushPending() {
+  if (!pendingMirror.size) return
+  for (const rel of [...pendingMirror]) mirrorOne(rel)
+}
+
+export function pendingMirrorCount() {
+  return pendingMirror.size
+}
+
+function sleepSync(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } catch {}
 }
 
 // ———————— 写盘审计：谁、什么时候、写了哪个文件、多大 ————————
