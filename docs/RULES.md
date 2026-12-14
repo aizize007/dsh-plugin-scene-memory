@@ -53,12 +53,17 @@
 
 - 触发点：DSH 的 `agent/turn-stopping` 事件（`serial` 模式，在 `turn/end` 提交前执行）。落在 `installAutoTurn()`。
 - **先总结再写**：拿当前这个模型（`ctx.llm` + `agent.model.current()`）单独发一次轻量调用，把这一轮压成 1~3 行要点——做了什么、结论是什么、下一步是什么。落在 `summarizeTurn()`。
-- **两条路取结果**：先走本地 ollama 原生 `/api/chat` 并带 `think:false`——思考型模型只有这条路关得掉思考（实测 4B 在兼容接口上 16~75 秒、正文全空；原生接口 1.4 秒出可用要点）。连不上、模型不在、返回空，再走 `ctx.llm`。地址取 `SCENE_MEMORY_OLLAMA`（默认 `http://127.0.0.1:11434`，设 `off` 关闭）。落在 `ollamaSummary()`。
+- **两条路取结果**：先试本地快路，走不通再走 `ctx.llm`。
+  本地快路按候选端点找，**不假定只有 11434**：`SCENE_MEMORY_SUMMARY_URL` → `SCENE_MEMORY_OLLAMA` → `OLLAMA_HOST` → `http://127.0.0.1:11434`，探通一个就记住（`localSummary()` / `postOllamaChat()`）。
+  走的是 ollama 原生 `/api/chat` 带 `think:false`——思考型模型只有这条路关得掉思考（实测 4B 在兼容接口上 16~75 秒、正文全空；原生接口 1.4 秒出可用要点）。
+- **只有本地后端才探**：provider 名里带 ollama / lmstudio / local / llama / vllm，或者用户显式配了端点，才试本地；云端用户（openai、deepseek、gemini…）一次都不探，直接走 `ctx.llm`。落在 `shouldTryLocal()`。
+- **探不通要记住，但不能记错**：连不上、超时记 5 分钟，五分内不再试；**返回 404 只说明没这个模型、端点还活着**，不算死——用户 `ollama pull` 完立刻就能用。落在 `localSummary()` 的 `sawServer`。
 - 位置：`场景/<场景>/摘要/自动-<YYYY-MM-DD>.md`。一天一份、只追加不覆盖；单份到 180 KB 时自动换成 `自动-<日期>-2.md`、`-3.md`，最多 9 份。走 `autoRecord()`。
 - 一段长这样：`## HH:MM:SS · 第 N 轮 · <会话前8位>`，下挂 1~3 行要点。
-- 模型压不出来（服务不在、超时、报错、回了空）：退回原文摘录，段落里明确标"模型没总结出来，存的是原文"。默认 12 秒超时，`SCENE_MEMORY_SUMMARY_TIMEOUT` 可调；`SCENE_MEMORY_AUTO_RAW=0` 可关掉这个兜底（那就宁可不写）。
-- **标签由代码剥，不靠模型自觉**：小模型常把「做了什么：… 结论是什么：…」挤成一行吐出来。`tidySummary()` 把字段名当分隔符切开、去掉标签、丢掉"无"这类空字段，最多留 3 行。落在 `tidySummary()`。
-- **假总结要判废**：`looksLikeSummary()` 会把"请提供/请告诉/请确认…"以及通篇只有一个问句的结果判成失败——那是模型在反问你，不是概括。写进去比不写更坏，会被当成"任务没做完"。判废后同样走原文兜底。
+- 模型压不出来（服务不在、超时、报错、回了空）：退回原文摘录，段落里明确标"模型没总结出来，存的是原文"。默认 20 秒超时（本地快路另有 8 秒上限），`SCENE_MEMORY_SUMMARY_TIMEOUT` 可调；`SCENE_MEMORY_AUTO_RAW=0` 可关掉这个兜底（那就宁可不写）。
+- **标签由代码剥，不靠模型自觉**：小模型常把「做了什么：… 结论是什么：…」挤成一行，英文模型写「What was done: … Conclusion: … Next step: …」。`tidySummary()` 把字段名当分隔符切开、去掉标签、丢掉 "无 / nothing / n/a" 这类空字段，最多留 3 行。中英都认。落在 `tidySummary()`。
+- **假总结要判废**：`looksLikeSummary()` 会把反问句判成失败——中文"请提供/请告诉/请确认…"，英文"Please provide / Could you clarify / Need more context…"，以及通篇只有一个问句的结果。那是模型在反问你，不是概括。写进去比不写更坏，会被当成"任务没做完"。判废后同样走原文兜底。
+- **语言跟着对话走**：`SUMMARY_SYS` 要求用对话本身的语言写，中文对话出中文、英文对话出英文，不强行翻译。
 - 总结用哪个模型：默认就是当前对话模型；`SCENE_MEMORY_SUMMARY_MODEL=ollama/qwen35-4b:latest`（或只写模型名沿用当前 provider）可以换成专门做总结的模型。总结质量等于聊天质量，模型答歪了总结必然也歪。
 - 记的是哪一轮：以**最后一条有文字的助手消息**为锚，往前找最近一条人类说的话（`source.kind === 'user'` 才算，插件自己注入的不算）。所以恢复旧会话、turn 号跳变，也只会记最新那段，不会把历史再抄一遍。落在 `pickTurn()`。
 - 去重：键是 `会话 id + 最后那条助手消息的 id`。同一份回复重复触发（重试、重入、窗口重绘）不会写第二遍。落在 `installAutoTurn()`。

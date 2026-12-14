@@ -353,8 +353,8 @@ function installAutoTurn(ctx) {
 }
 
 function sumTimeout() {
-  const n = Number(process.env.SCENE_MEMORY_SUMMARY_TIMEOUT || 12000)
-  return Number.isFinite(n) && n > 0 ? n : 12000
+  const n = Number(process.env.SCENE_MEMORY_SUMMARY_TIMEOUT || 20000)
+  return Number.isFinite(n) && n > 0 ? n : 20000
 }
 
 // 兜底：即便 adapter 完全忽略 abort，也不让轮次结束卡死在这里
@@ -371,32 +371,78 @@ function raceTimeout(p, ms) {
 // 让"当前这个模型"把这一轮压成要点。走 DSH 自己的 ctx.llm：
 // 不用额外 key、不占本轮对话的上下文（是独立的一次轻量调用），失败就返回空串交给原文兜底。
 const SUMMARY_SYS = [
-  '你是记忆压缩器。把这一轮对话压成 1~3 行中文要点。',
+  '你是记忆压缩器。把这一轮对话压成 1~3 行要点。',
   '每行一句，只写：做了什么、结论是什么、下一步是什么。',
+  '用对话本身的语言写：中文对话就写中文，英文对话就写英文。',
   '直接写内容，不要带"做了什么：""结论：""下一步："这类标签。',
   '不要称呼、不要客套、不要复述原话、不要解释你在干什么。',
   '这一轮如果没有实质内容（只有寒暄或报错），只输出：无',
 ].join('\n')
 
-// 本地 ollama 的原生 /api/chat 支持 think:false。思考型模型（Qwen3 系）在 OpenAI 兼容
-// 接口上会把 token 全烧在思考里、正文永远是空串，只有这条路关得掉思考。
-// 实测 qwen35-4b：兼容接口 16~75 秒且 content 为空；原生 think:false 1.4 秒、12 token 出结果。
-// 设 SCENE_MEMORY_OLLAMA=off 可关闭这条快路（纯云端用户用不到）。
-async function ollamaSummary(model, body, budgetMs) {
-  const base = String(process.env.SCENE_MEMORY_OLLAMA || 'http://127.0.0.1:11434').trim()
-  if (!base || base === 'off' || base === '0') throw new Error('本地总结已关闭')
+// ———————— 本地模型快路（不假定只有一台机器、一个端口） ————————
+// 为什么要这条：思考型模型（Qwen3 系、R1 系）在 OpenAI 兼容接口上会把 token 全烧在思考里、
+// 正文永远是空串。实测 qwen35-4b：兼容接口 16~75 秒且 content 为空；走 ollama 原生
+// /api/chat 带 think:false，1.4 秒、12 个 token 就出结果。
+//
+// 端点不写死，按优先级找：
+//   1. SCENE_MEMORY_SUMMARY_URL —— 完整地址，可以写到 /api/chat
+//   2. SCENE_MEMORY_OLLAMA      —— base 地址（设 off 整体关闭本地快路）
+//   3. OLLAMA_HOST              —— ollama 官方客户端也用这个，跑远程 ollama 的人通常已经设了
+//   4. http://127.0.0.1:11434   —— 默认
+// 探通一个就记住；全都不通也记下来，5 分钟内不再浪费时间，直接走 ctx.llm。
+const LOCAL_RETRY_MS = 5 * 60 * 1000
+let localBase = ''        // 探通过的端点
+let localDeadAt = 0       // 上次候选全不通的时刻
+
+const OFFISH = ['off', '0', 'false', 'no']
+
+function localDisabled() {
+  return [process.env.SCENE_MEMORY_OLLAMA, process.env.SCENE_MEMORY_LOCAL]
+    .some((v) => OFFISH.includes(String(v || '').trim().toLowerCase()))
+}
+
+function localCandidates() {
+  const out = []
+  const push = (v) => {
+    let s = String(v || '').trim()
+    if (!s || OFFISH.includes(s.toLowerCase())) return
+    if (!/^https?:\/\//i.test(s)) s = 'http://' + s
+    s = s.replace(/\/api\/chat\/?$/i, '').replace(/\/+$/, '')
+    if (s && !out.includes(s)) out.push(s)
+  }
+  push(process.env.SCENE_MEMORY_SUMMARY_URL)
+  push(process.env.SCENE_MEMORY_OLLAMA)
+  push(process.env.OLLAMA_HOST)
+  push('http://127.0.0.1:11434')
+  return out
+}
+
+// 云端 provider 不该为本地快路买单：只有用户确实在用本地后端时才探。
+// 显式配了 SCENE_MEMORY_SUMMARY_URL / SCENE_MEMORY_OLLAMA，就无条件相信用户。
+function shouldTryLocal(provider) {
+  if (localDisabled()) return false
+  if (String(process.env.SCENE_MEMORY_SUMMARY_URL || '').trim()) return true
+  const ov = String(process.env.SCENE_MEMORY_OLLAMA || '').trim()
+  if (ov && !OFFISH.includes(ov.toLowerCase())) return true
+  return /ollama|lm-?studio|local|llama|vllm|kobold|oobabooga/i.test(String(provider || ''))
+}
+
+async function postOllamaChat(base, model, body, budgetMs) {
   const ctrl = new AbortController()
   const t = setTimeout(() => { try { ctrl.abort() } catch { } }, budgetMs)
   if (t.unref) t.unref()
+  const headers = { 'content-type': 'application/json' }
+  const key = String(process.env.SCENE_MEMORY_SUMMARY_KEY || '').trim()
+  if (key) headers.authorization = 'Bearer ' + key
   try {
-    const r = await fetch(base.replace(/\/+$/, '') + '/api/chat', {
+    const r = await fetch(base + '/api/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers,
       body: JSON.stringify({
         model,
         stream: false,
         think: false,
-        options: { temperature: 0, num_predict: 220 },
+        options: { temperature: 0, num_predict: 260 },
         messages: [
           { role: 'system', content: SUMMARY_SYS },
           { role: 'user', content: body },
@@ -404,16 +450,49 @@ async function ollamaSummary(model, body, budgetMs) {
       }),
       signal: ctrl.signal,
     })
+    if (r.status === 404) {
+      const e = new Error('这个端点上没有模型 ' + model + '（HTTP 404）')
+      e.code = 'NO_MODEL'
+      throw e
+    }
     if (!r.ok) throw new Error('HTTP ' + r.status)
     const j = await r.json()
     const msg = (j && j.message) || {}
     const txt = String(msg.content || '').trim()
     if (txt) return txt
-    // 有些版本关了思考仍把结果留在 thinking 字段里，取最后几行
-    return String(msg.thinking || '').trim().split('\n').map(s => s.trim()).filter(Boolean).slice(-3).join('\n')
+    // 有些版本关了思考仍把结果留在 thinking 里，取最后几行
+    return String(msg.thinking || '').trim().split('\n').map((s) => s.trim()).filter(Boolean).slice(-3).join('\n')
   } finally {
     clearTimeout(t)
   }
+}
+
+async function localSummary(provider, model, body, budgetMs) {
+  if (!shouldTryLocal(provider)) throw new Error('当前不是本地后端，跳过本地快路')
+  if (typeof fetch !== 'function') throw new Error('当前运行时没有 fetch')
+  if (localDeadAt && Date.now() - localDeadAt < LOCAL_RETRY_MS) throw new Error('本地端点刚才都不通，稍后再试')
+  const deadline = Date.now() + budgetMs
+  const list = localBase ? [localBase] : localCandidates()
+  let lastErr = null
+  let sawServer = false
+  for (const base of list) {
+    const left = deadline - Date.now()
+    if (left < 400) break
+    try {
+      const txt = await postOllamaChat(base, model, body, left)
+      localBase = base
+      localDeadAt = 0
+      return txt
+    } catch (e) {
+      lastErr = e
+      // 404 说明端点活着、只是没这个模型（还没 pull）。不能因此判整个本地路径已死，
+      // 否则用户 pull 完模型还得等五分半才恢复。
+      if (e && e.code === 'NO_MODEL') sawServer = true
+      if (localBase === base) localBase = ''
+    }
+  }
+  if (!sawServer) localDeadAt = Date.now()
+  throw lastErr || new Error('本地端点都不通')
 }
 
 async function summarizeTurn(ctx, agent, picked, scene) {
@@ -436,12 +515,12 @@ async function summarizeTurn(ctx, agent, picked, scene) {
     picked.assistant ? `助手回：${picked.assistant.slice(0, 2400)}` : '',
     picked.tools.length ? `调用工具：${picked.tools.slice(0, 12).join('、')}` : '',
   ].filter(Boolean).join('\n')
-  // ① 先走本地 ollama 原生接口：快、且能关掉思考。失败（没装 ollama / 连不上 / 模型不在）才往下走。
+  // ① 本地后端先走快路：快，且能关掉思考。不是本地后端 / 连不上 / 没这个模型，才往下走 ctx.llm。
   try {
-    const fast = tidySummary(await ollamaSummary(model, body, Math.min(sumTimeout(), 8000)))
+    const fast = tidySummary(await localSummary(provider, model, body, Math.min(sumTimeout(), 8000)))
     if (looksLikeSummary(fast)) return fast
   } catch (e) {
-    warn('本地总结没走通，改用 ctx.llm：' + (e && e.message))
+    warn('本地快路没走通，改用 ctx.llm：' + (e && e.message))
   }
   const llm = ctx && ctx.llm
   if (!llm || typeof llm.prepareCall !== 'function') return ''
@@ -450,7 +529,7 @@ async function summarizeTurn(ctx, agent, picked, scene) {
   const timer = setTimeout(() => { try { ctrl.abort() } catch { } }, budget)
   if (timer.unref) timer.unref()
   try {
-    const cfg = { provider, model, maxTokens: 900, temperature: 0 }
+    const cfg = { provider, model, maxTokens: 1024, temperature: 0 }
     const prepared = await llm.prepareCall(cfg, ctrl.signal)
     let out = ''
     const stream = prepared.stream({
@@ -479,28 +558,33 @@ async function summarizeTurn(ctx, agent, picked, scene) {
 }
 
 // 小模型不肯守"不要带标签"的规矩，经常把「做了什么：…结论是什么：…下一步是什么：…」
-// 挤成一行吐出来。这里统一把字段名当分隔符切开、剥掉标签、丢掉"无"这类空字段，
-// 比指望模型守规矩可靠得多。
+// 挤成一行吐出来；英文模型还会写 "What was done: … Conclusion: … Next step: …"。
+// 这里统一把字段名当分隔符切开、剥掉标签、丢掉"无"这类空字段——比指望模型守规矩可靠。
+const LABELS = /(?:^|[\s。；;.,])(做什么了|做了什么|结论(?:是什么)?|下一步(?:是什么)?|要点|摘要|完成(?:了什么)?|what\s+(?:was|we|i)\s+done|what\s+changed|conclusions?|next\s+steps?|summary|results?|outcome|findings?|changes?|done)\s*[:：]/gi
+const EMPTYISH = /^(无|没有|暂无|暂无内容|无实质内容|nothing|none|n\/a|no\s+change|not\s+applicable)[.。!！]?$/i
+
 function tidySummary(s) {
   let t = String(s || '').replace(/<\/?think[^>]*>/gi, '').replace(/\r/g, '').trim()
   if (!t) return ''
-  t = t.replace(/(?:^|[\s。；;])(做了什么|结论(?:是什么)?|下一步(?:是什么)?|要点|摘要)\s*[:：]/g, '\n')
+  t = t.replace(LABELS, '\n')
   const lines = t.split('\n')
     .map(x => x.trim()
       .replace(/^[-*•\d.、\s]+/, '')
       .replace(/^[。；;，,]+/, '')
       .replace(/[。；;，,]+$/, ''))
-    .filter(x => x && !/^(无|没有|暂无|暂无内容|N\/A|none)$/i.test(x))
+    .filter(x => x && !EMPTYISH.test(x))
   return lines.slice(0, 3).join('\n')
 }
 
-// 小模型常见的两种"假总结"：反问你"请提供…"、或者压根只吐了一个问句。
+// 两种"假总结"：反问你"请提供…/Please provide…"、或者通篇只有一个问句。
 // 这种写进去比不写更坏——记忆读起来像任务没做完。判掉，交给原文兜底。
+const ASKING_BACK = /请提供|请告诉|请指定|请补充|请确认|需要你提供|你能否|可以提供|please\s+(?:provide|tell|specify|share|clarify|confirm)|could\s+you\s+(?:provide|tell|clarify|share)|can\s+you\s+(?:provide|tell|clarify|share)|need\s+more\s+(?:info|context|details)|i\s+need\s+(?:more|you\s+to)|not\s+enough\s+(?:info|context)|unclear\s+what/i
+
 function looksLikeSummary(s) {
   const t = String(s || '').trim()
-  if (!t || t === '无') return false
-  if (/请提供|请告诉|请指定|请补充|需要你提供|请确认/.test(t)) return false
-  if (t.endsWith('？') || t.endsWith('?')) return false
+  if (!t || EMPTYISH.test(t)) return false
+  if (ASKING_BACK.test(t)) return false
+  if (/[？?]$/.test(t)) return false
   return true
 }
 

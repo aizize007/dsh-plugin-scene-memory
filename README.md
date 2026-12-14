@@ -164,9 +164,19 @@ Invoke-RestMethod http://127.0.0.1:7788/api/health   # 有返回 = 面板正常
 **思考型模型有个坑，插件已经替你绕开了**：Qwen3 系这类会先"想"再答的模型，在 OpenAI 兼容
 接口上会把 token 几乎全烧在思考里，正文是空串。实测 `qwen35-4b` 走兼容接口 16~75 秒、`content` 全空；
 改走 ollama 原生 `/api/chat` 并带 `think:false`，1.4 秒、12 个 token 就给出可用要点。
-所以每轮总结默认先走本地 ollama 原生接口（地址取 `SCENE_MEMORY_OLLAMA`，默认 `http://127.0.0.1:11434`），
-连不上、模型不在里头或返回空，再自动退回 DSH 自己的 `ctx.llm`。纯云端用户（OpenAI / DeepSeek API）
-设 `SCENE_MEMORY_OLLAMA=off` 即可跳过这一步。
+
+插件不假定你用哪个后端，按下面的顺序自己找路：
+
+| 你的环境 | 每轮总结走哪条路 | 要配什么 |
+| --- | --- | --- |
+| 云端 API（DeepSeek / OpenAI / 通义 / Kimi / Gemini…） | 直接用 DSH 自己的模型通道，一个本地端口都不碰 | 什么都不用配 |
+| 本地 ollama，默认端口 | ollama 原生 `/api/chat` + `think:false` | 什么都不用配 |
+| 本地 ollama，换了端口或在另一台机器 | 同上 | `SCENE_MEMORY_OLLAMA=http://主机:端口`，或设 ollama 自己的 `OLLAMA_HOST` |
+| LM Studio / vLLM / llama.cpp | 走 DSH 自己的模型通道（它们不做长思考，正文正常） | 什么都不用配 |
+| 模型没 pull、服务没开 | 退回原文摘录并标注"模型没总结出来" | — |
+
+探不通的端点会记住，五分钟内不再重试，不会每轮都干等一次超时。云端用户设 `SCENE_MEMORY_OLLAMA=off`
+可以彻底关掉这条本地快路。
 
 **一句实话**：总结质量等于聊天质量。模型自己答歪了（把小模型常见的"技能列表"读成任务），总结出来的必然也是歪的。
 所以插件会过滤两种"假总结"——反问你"请提供…"、或者通篇只有一个问句——判废后退回原文并标注，不让它污染记忆。
@@ -247,6 +257,9 @@ Memory/
 | `SCENE_MEMORY_SUMMARY_TIMEOUT` | 12000 | 单轮总结的超时（毫秒），超时改存原文 |
 | `SCENE_MEMORY_SUMMARY_MODEL` | 空 | 指定专门做总结的模型，如 `ollama/qwen35-4b:latest`；留空就用当前对话模型 |
 | `SCENE_MEMORY_OLLAMA` | `http://127.0.0.1:11434` | 总结时优先走的本地 ollama 地址（原生接口，能关掉思考）；设 `off` 跳过 |
+| `SCENE_MEMORY_SUMMARY_URL` | 空 | 完整端点地址，可写到 `/api/chat`；比 `SCENE_MEMORY_OLLAMA` 优先 |
+| `SCENE_MEMORY_SUMMARY_KEY` | 空 | 本地端点需要鉴权时的 Bearer token |
+| `SCENE_MEMORY_LOCAL` | 空 | 设 `off` 等同关掉本地快路，全部走 DSH 模型通道 |
 | `SCENE_MEMORY_AUTO_RAW` | 1 | 设为 0 则总结失败时宁可不写、不存原文 |
 | `SCENE_MEMORY_RECENT_CHARS` | 700 | "上次干了啥"注入上限（字符），0 = 不注入 |
 | `SCENE_MEMORY_PORT` | 7788 | 面板端口 |
