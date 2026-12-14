@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-scene-memory",
   "description": "DSH 场景记忆插件：把 AI 的记忆放在单独文件夹里，每轮自动让模型总结后落盘、下一轮只带上次干了啥，6KB 交接硬闸 / 24KB 建议线 / 40KB 私有硬闸，带会话摘要、换会话交接、写盘审计、定时备份和一个星云风浏览器面板",
-  "version": "1.9.3",
+  "version": "1.9.4",
   "icon": "./icon.svg",
   "publishConfig": {
     "access": "public",
@@ -9,11 +9,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://gitee.com/aizeze/dsh-plugin-scene-memory.git"
+    "url": "git+https://github.com/aizize007/dsh-plugin-scene-memory.git"
   },
-  "homepage": "https://gitee.com/aizeze/dsh-plugin-scene-memory#readme",
+  "homepage": "https://github.com/aizize007/dsh-plugin-scene-memory#readme",
   "bugs": {
-    "url": "https://gitee.com/aizeze/dsh-plugin-scene-memory/issues"
+    "url": "https://github.com/aizize007/dsh-plugin-scene-memory/issues"
   },
   "type": "module",
   "main": "plugin/index.js",

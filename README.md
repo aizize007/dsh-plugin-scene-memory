@@ -58,9 +58,10 @@ AI 的上下文窗口是有限的，而人干一件事往往要跨很多轮、�
 DSH 里 **插件 → 添加插件**，输入框填下面任一形式：
 
 ```
-dsh-plugin-scene-memory                                  # 从 npm 装
-https://gitee.com/aizeze/dsh-plugin-scene-memory        # 从 Gitee 装（源码）
-C:\Users\你\.dsh\plugins\scene-memory                     # 从本地目录装
+dsh-plugin-scene-memory                                       # 从 npm 装
+https://github.com/aizize007/dsh-plugin-scene-memory          # 从 GitHub 装（源码）
+https://gitee.com/aizeze/dsh-plugin-scene-memory              # 国内镜像
+C:\Users\你\.dsh\plugins\scene-memory                          # 从本地目录装
 ```
 
 ### 方式二：命令行装（等价的底层操作）
